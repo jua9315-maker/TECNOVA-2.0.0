@@ -22,7 +22,7 @@
           "type": "string",
           "format": "email",
           "maxLength": 160,
-          "description": "Internal auth email or verified Google email."
+          "description": "Verified Google email."
         },
         "displayName": {
           "type": "string",
@@ -34,6 +34,10 @@
           "type": "string",
           "enum": ["admin", "staff"],
           "description": "Application access role: admin or staff."
+        },
+        "allowedTabs": {
+          "type": "array",
+          "description": "Bounded list of allowed navigation tabs (1 to 10 entries)."
         },
         "active": {
           "type": "boolean",
@@ -56,11 +60,11 @@
           "description": "Server last update timestamp."
         }
       },
-      "required": ["uid", "username", "email", "displayName", "role", "active", "storeId", "createdAt", "updatedAt"]
+      "required": ["uid", "username", "email", "displayName", "role", "allowedTabs", "active", "storeId", "createdAt", "updatedAt"]
     },
     "TeamMember": {
       "title": "TeamMember",
-      "description": "Non-PII team directory entry keyed by UID for username-based team & role administration.",
+      "description": "Non-PII team directory entry keyed by UID for synced multi-PC team & role administration.",
       "type": "object",
       "properties": {
         "uid": {
@@ -83,6 +87,10 @@
           "type": "string",
           "enum": ["admin", "staff"]
         },
+        "allowedTabs": {
+          "type": "array",
+          "description": "Bounded list of allowed navigation tabs (1 to 10 entries)."
+        },
         "active": {
           "type": "boolean"
         },
@@ -100,7 +108,7 @@
           "format": "date-time"
         }
       },
-      "required": ["uid", "username", "displayName", "role", "active", "storeId", "createdAt", "updatedAt"]
+      "required": ["uid", "username", "displayName", "role", "allowedTabs", "active", "storeId", "createdAt", "updatedAt"]
     },
     "AdminRecord": {
       "title": "AdminRecord",
@@ -123,6 +131,96 @@
         }
       },
       "required": ["uid", "email", "createdAt"]
+    },
+    "StoreAccessGrant": {
+      "title": "StoreAccessGrant",
+      "description": "Admin-managed Google email whitelist grant allowing another computer/user to join multi-PC sync.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "staff"]
+        },
+        "allowedTabs": {
+          "type": "array"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "storeId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "displayName", "role", "allowedTabs", "active", "storeId", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StoreSettingDoc": {
+      "title": "StoreSettingDoc",
+      "description": "Synchronized store configuration bundle keyed by setting name.",
+      "type": "object",
+      "properties": {
+        "settingKey": {
+          "type": "string",
+          "enum": [
+            "receipt_settings",
+            "pos_settings",
+            "developer_system_settings",
+            "warranty_sheet_settings",
+            "app_appearance_settings",
+            "login_presentation_settings",
+            "custom_product_categories",
+            "installed_app_settings",
+            "visual_customization_settings"
+          ]
+        },
+        "payloadJson": {
+          "type": "string",
+          "maxLength": 700000
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "storeId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["settingKey", "payloadJson", "updatedBy", "storeId", "createdAt", "updatedAt"]
     },
     "Product": {
       "title": "Product",
@@ -163,18 +261,13 @@
         },
         "category": {
           "type": "string",
-          "enum": [
-            "Smartphones",
-            "Accesorios",
-            "Cargadores y Cables",
-            "Audio",
-            "Pantallas y Repuestos",
-            "Protección"
-          ]
+          "minLength": 1,
+          "maxLength": 48
         },
         "condition": {
           "type": "string",
-          "enum": ["Nuevo", "Seminuevo", "Repuesto"]
+          "minLength": 1,
+          "maxLength": 40
         },
         "storage": {
           "type": "string",
@@ -216,7 +309,7 @@
         },
         "imageUrl": {
           "type": "string",
-          "maxLength": 300
+          "maxLength": 300000
         },
         "active": {
           "type": "boolean"
@@ -307,7 +400,26 @@
         "discount": {
           "type": "number"
         },
+        "taxRate": {
+          "type": "number"
+        },
+        "taxAmount": {
+          "type": "number"
+        },
+        "taxIncluded": {
+          "type": "boolean"
+        },
+        "taxLabel": {
+          "type": "string",
+          "maxLength": 20
+        },
         "total": {
+          "type": "number"
+        },
+        "amountTendered": {
+          "type": "number"
+        },
+        "changeAmount": {
           "type": "number"
         },
         "totalCost": {
@@ -328,6 +440,17 @@
         "status": {
           "type": "string",
           "enum": ["Completada", "Anulada"]
+        },
+        "cancelReason": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "cancelledByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "cancelledAtMs": {
+          "type": "number"
         },
         "storeId": {
           "type": "string",
@@ -352,12 +475,21 @@
         "items",
         "subtotal",
         "discount",
+        "taxRate",
+        "taxAmount",
+        "taxIncluded",
+        "taxLabel",
         "total",
+        "amountTendered",
+        "changeAmount",
         "totalCost",
         "profit",
         "sellerUid",
         "sellerName",
         "status",
+        "cancelReason",
+        "cancelledByName",
+        "cancelledAtMs",
         "storeId",
         "createdAt",
         "updatedAt"
@@ -415,7 +547,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["Vigente", "En Revisión", "Reclamada", "Vencida"]
+          "enum": ["Vigente", "En Revisión", "Reclamada", "Vencida", "Anulada"]
         },
         "notes": {
           "type": "string",
@@ -678,11 +810,19 @@
     },
     "/teamMembers/{userId}": {
       "schema": { "$ref": "#/entities/TeamMember" },
-      "description": "Non-PII team member directory keyed by UID for username-based team administration."
+      "description": "Non-PII team member directory keyed by UID for synced multi-PC administration."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Authoritative admin UID lookup records."
+    },
+    "/storeAccess/{accessId}": {
+      "schema": { "$ref": "#/entities/StoreAccessGrant" },
+      "description": "Admin-managed Google account whitelist authorizing multi-PC collaboration."
+    },
+    "/storeSettings/{settingKey}": {
+      "schema": { "$ref": "#/entities/StoreSettingDoc" },
+      "description": "Synchronized store configuration bundles shared across computers."
     },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },

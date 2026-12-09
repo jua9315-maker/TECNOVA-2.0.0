@@ -1,11 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  CheckCircle2,
+  Cloud,
+  CloudOff,
   FileSpreadsheet,
   LayoutDashboard,
   Menu,
   Moon,
   Package,
   Receipt,
+  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
@@ -52,6 +57,8 @@ import {
   VisualStudioEditor,
 } from './components/VisualStudioEditor';
 import {
+  exportDesktopDatabaseJson,
+  importDesktopDatabaseJson,
   subscribeAppAppearanceSettings,
   subscribeDeveloperSystemSettings,
   subscribeInstalledAppSettings,
@@ -126,9 +133,16 @@ function WorkspaceApp() {
     loading,
     actualRole,
     activeViewRole,
+    cloudState,
     setActiveViewRole,
+    signInWithGoogle,
+    disconnectGoogleCloud,
+    syncCloudNow,
     signOut,
   } = useAuth();
+
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [settingsSection, setSettingsSection] =
@@ -363,6 +377,21 @@ function WorkspaceApp() {
       }
     }
 
+    const isElectronEnv =
+      typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
+    if (!user && !isElectronEnv && isMobileOrTouchDevice()) {
+      let existingManifest = document.querySelector<HTMLLinkElement>(
+        'link[rel="manifest"]'
+      );
+      if (!existingManifest) {
+        existingManifest = document.createElement('link');
+        existingManifest.rel = 'manifest';
+        document.head.appendChild(existingManifest);
+      }
+      existingManifest.href = '/manifest-scanner.webmanifest';
+      return;
+    }
+
     const origin = window.location.origin;
     const dynamicManifest = {
       id: `${origin}/`,
@@ -418,7 +447,7 @@ function WorkspaceApp() {
     return () => {
       URL.revokeObjectURL(manifestUrl);
     };
-  }, [installedApp, appAppearance.appName, appAppearance.shortName]);
+  }, [installedApp, appAppearance.appName, appAppearance.shortName, user]);
 
   useEffect(() => {
     if (!user || !profile) {
@@ -1108,23 +1137,51 @@ function WorkspaceApp() {
             </div>
           </div>
 
-          {canUseVisualEditor && (
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setVisualEditorOpen((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                visualEditorOpen
-                  ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-xs'
+              onClick={() => setCloudModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                cloudState.authorized
+                  ? isHeaderDark
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+                    : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
                   : isHeaderDark
-                    ? 'bg-white/10 text-cyan-300 border-cyan-500/40 hover:bg-white/15'
-                    : 'bg-slate-950 text-cyan-300 border-cyan-500/40 hover:bg-slate-900'
+                    ? 'bg-white/10 text-slate-200 border-white/15 hover:bg-white/15'
+                    : 'bg-white/80 text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
-              title="Modo exclusivo del desarrollador para mover botones, editar textos y ajustar la interfaz sin código"
+              title="Compartir inventarios, ventas y reportes en tiempo real entre varias computadoras"
             >
-              <Sliders className="w-3.5 h-3.5" />
-              {visualEditorOpen ? 'Editando Diseño' : 'Editor Visual'}
+              {cloudState.status === 'syncing' || cloudState.status === 'connecting' ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : cloudState.authorized ? (
+                <Cloud className="w-3.5 h-3.5" />
+              ) : (
+                <CloudOff className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {cloudState.authorized ? 'Nube Multi-PC' : 'Conectar PCs'}
+              </span>
             </button>
-          )}
+
+            {canUseVisualEditor && (
+              <button
+                type="button"
+                onClick={() => setVisualEditorOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  visualEditorOpen
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-xs'
+                    : isHeaderDark
+                      ? 'bg-white/10 text-cyan-300 border-cyan-500/40 hover:bg-white/15'
+                      : 'bg-slate-950 text-cyan-300 border-cyan-500/40 hover:bg-slate-900'
+                }`}
+                title="Modo exclusivo del desarrollador para mover botones, editar textos y ajustar la interfaz sin código"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                {visualEditorOpen ? 'Editando Diseño' : 'Editor Visual'}
+              </button>
+            )}
+          </div>
         </header>
 
         {/* Viewport Container */}
@@ -1442,6 +1499,168 @@ function WorkspaceApp() {
         isEditMode={canUseVisualEditor && visualEditorOpen}
       />
 
+      {cloudModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-xs no-print"
+          onClick={() => setCloudModalOpen(false)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                    cloudState.authorized
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-blue-50 text-blue-700 border border-blue-200'
+                  }`}
+                >
+                  {cloudState.authorized ? (
+                    <Cloud className="w-5 h-5" />
+                  ) : (
+                    <CloudOff className="w-5 h-5" />
+                  )}
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Sincronización Multi-Computadora
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Comparte inventarios, ventas, reparaciones y reportes en tiempo real.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloudModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {cloudState.errorMessage && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{cloudState.errorMessage}</span>
+              </div>
+            )}
+
+            {cloudState.authorized ? (
+              <div className="space-y-3">
+                <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      Nube compartida activa
+                    </span>
+                    {cloudState.pendingCount > 0 && (
+                      <span className="text-[11px] font-medium text-amber-700 bg-amber-100 px-2 py-0.5 rounded-md">
+                        {cloudState.pendingCount} pendiente(s)
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-emerald-800 truncate">
+                    Cuenta conectada: <span className="font-semibold">{cloudState.email}</span>
+                  </p>
+                  <p className="text-[11px] text-emerald-700">
+                    Todo cambio que hagas aquí aparecerá automáticamente en tus otras computadoras conectadas.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={async () => {
+                      setCloudBusy(true);
+                      try {
+                        await syncCloudNow();
+                      } finally {
+                        setCloudBusy(false);
+                      }
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-xl cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        cloudBusy || cloudState.status === 'syncing' ? 'animate-spin' : ''
+                      }`}
+                    />
+                    Sincronizar ahora
+                  </button>
+
+                  {allowedTabs.includes('team') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('team');
+                        setCloudModalOpen(false);
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-xl cursor-pointer"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      Autorizar más PCs
+                    </button>
+                  )}
+
+                  {user.authMode !== 'google' && (
+                    <button
+                      type="button"
+                      disabled={cloudBusy}
+                      onClick={async () => {
+                        setCloudBusy(true);
+                        try {
+                          await disconnectGoogleCloud();
+                        } finally {
+                          setCloudBusy(false);
+                        }
+                      }}
+                      className="inline-flex items-center justify-center px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl cursor-pointer"
+                    >
+                      Desconectar
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 space-y-1.5">
+                  <p>
+                    Conecta tu cuenta de Google para subir tu inventario y reportes actuales a la nube y mantener sincronizadas todas las computadoras de tu negocio.
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Si otra computadora usa otra cuenta Gmail, primero autorízala desde «Equipo y Roles».
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={cloudBusy || cloudState.status === 'connecting'}
+                  onClick={async () => {
+                    setCloudBusy(true);
+                    try {
+                      await signInWithGoogle();
+                    } finally {
+                      setCloudBusy(false);
+                    }
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl shadow-xs cursor-pointer"
+                >
+                  <Cloud className="w-4 h-4" />
+                  {cloudBusy || cloudState.status === 'connecting'
+                    ? 'Conectando con Google...'
+                    : 'Conectar con Google para compartir entre PCs'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {canUseVisualEditor && (
         <VisualStudioEditor
           isOpen={visualEditorOpen}
@@ -1456,7 +1675,95 @@ function WorkspaceApp() {
   );
 }
 
+function ElectronStorageMigrationGate({
+  mode,
+}: {
+  mode: 'export' | 'import';
+}) {
+  const [statusMessage, setStatusMessage] = useState(
+    mode === 'export'
+      ? 'Respaldando base de datos local antes de activar sincronización en la nube...'
+      : 'Restaurando base de datos local en el nuevo dominio de aplicación...'
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const bridgeBase = getLanBridgeBaseUrl() || 'http://127.0.0.1:41732';
+
+    async function runMigration() {
+      try {
+        if (mode === 'export') {
+          const jsonText = await exportDesktopDatabaseJson();
+          await fetch(`${bridgeBase}/api/migration/save-legacy`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: jsonText,
+          });
+          if (!cancelled) {
+            setStatusMessage('Respaldo completado.');
+          }
+        } else {
+          const res = await fetch(`${bridgeBase}/api/migration/consume-legacy`, {
+            method: 'GET',
+            cache: 'no-store',
+          });
+          if (res.ok) {
+            const payload = (await res.json()) as {
+              ok?: boolean;
+              jsonText?: string;
+            };
+            if (payload.ok && payload.jsonText) {
+              await importDesktopDatabaseJson(payload.jsonText);
+            }
+          }
+          if (!cancelled) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('import-migration');
+            window.location.replace(url.toString());
+          }
+        }
+      } catch {
+        if (!cancelled && mode === 'import') {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('import-migration');
+          window.location.replace(url.toString());
+        }
+      }
+    }
+
+    void runMigration();
+    return () => {
+      cancelled = true;
+    };
+  }, [mode]);
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 max-w-sm w-full text-center space-y-3 shadow-sm">
+        <RefreshCw className="w-6 h-6 text-blue-600 animate-spin mx-auto" />
+        <p className="text-sm font-semibold text-slate-900">
+          Preparando TECNOVA
+        </p>
+        <p className="text-xs text-slate-600">{statusMessage}</p>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
+  const migrationMode =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('export-migration') === '1'
+        ? 'export'
+        : new URLSearchParams(window.location.search).get('import-migration') === '1'
+          ? 'import'
+          : null
+      : null;
+
+  if (migrationMode) {
+    return <ElectronStorageMigrationGate mode={migrationMode} />;
+  }
+
   return (
     <ErrorBoundary>
       <AuthProvider>

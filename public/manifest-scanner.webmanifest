@@ -1,0 +1,31 @@
+{
+  "id": "/?mobile-scanner=1&mode=pos",
+  "name": "TECNOVA Escáner POS",
+  "short_name": "Escáner POS",
+  "description": "Aplicación móvil de escaneo de códigos de barra, QR e IMEI conectada al Punto de Venta TECNOVA.",
+  "theme_color": "#0f172a",
+  "background_color": "#020617",
+  "display": "standalone",
+  "start_url": "/?mobile-scanner=1&mode=pos",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

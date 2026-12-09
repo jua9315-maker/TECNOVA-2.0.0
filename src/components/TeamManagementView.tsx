@@ -2,19 +2,25 @@ import React, { useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   CheckCircle2,
+  Cloud,
+  CloudOff,
   Download,
   Eye,
   EyeOff,
   HardDrive,
   KeyRound,
   LayoutList,
+  MailPlus,
+  RefreshCw,
   Shield,
+  Trash2,
   Upload,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import {
+  BOOTSTRAP_ADMIN_EMAIL,
   BOOTSTRAP_ADMIN_USERNAME,
   DEFAULT_ADMIN_MENU_TABS,
   DEFAULT_STAFF_MENU_TABS,
@@ -25,6 +31,13 @@ import {
   type TeamMember,
   type UserRole,
 } from '../types/store';
+import { useAuth } from '../context/AuthContext';
+import {
+  grantGoogleStoreAccess,
+  revokeGoogleStoreAccess,
+  updateGoogleStoreAccess,
+  type StoreAccessGrant,
+} from '../lib/cloudSync';
 import {
   createTeamMemberAccount,
   deleteTeamMemberAccount,
@@ -207,6 +220,26 @@ export function TeamManagementView({
   const [savingMenu, setSavingMenu] = useState(false);
   const [menuError, setMenuError] = useState<string | null>(null);
 
+  const {
+    cloudState,
+    signInWithGoogle,
+    disconnectGoogleCloud,
+    syncCloudNow,
+  } = useAuth();
+
+  // Multi-PC Cloud Access modal state
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [cloudEmail, setCloudEmail] = useState('');
+  const [cloudDisplayName, setCloudDisplayName] = useState('');
+  const [cloudRole, setCloudRole] = useState<'admin' | 'staff'>('staff');
+  const [cloudTabs, setCloudTabs] = useState<NavTab[]>([
+    ...DEFAULT_STAFF_MENU_TABS,
+  ]);
+  const [cloudSaving, setCloudSaving] = useState(false);
+  const [cloudFormError, setCloudFormError] = useState<string | null>(null);
+  const [cloudConnecting, setCloudConnecting] = useState(false);
+  const [cloudSyncingNow, setCloudSyncingNow] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const resetForm = () => {
@@ -360,6 +393,107 @@ export function TeamManagementView({
     }
   };
 
+  const handleConnectGoogle = async () => {
+    setCloudConnecting(true);
+    setNotice(null);
+    try {
+      await signInWithGoogle();
+      setNotice('Cuenta Google conectada. La sincronización automática entre computadoras está activa.');
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : 'No se pudo conectar la cuenta de Google.'
+      );
+    } finally {
+      setCloudConnecting(false);
+    }
+  };
+
+  const handleSyncCloudNow = async () => {
+    setCloudSyncingNow(true);
+    setBackupError(null);
+    try {
+      await syncCloudNow();
+      setNotice('Inventario, ventas, garantías, reparaciones y reportes sincronizados en la nube.');
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : 'No se pudo sincronizar con la nube.'
+      );
+    } finally {
+      setCloudSyncingNow(false);
+    }
+  };
+
+  const handleSaveCloudGrant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCloudFormError(null);
+    setCloudSaving(true);
+    try {
+      await grantGoogleStoreAccess({
+        email: cloudEmail,
+        displayName: cloudDisplayName,
+        role: cloudRole,
+        allowedTabs: cloudTabs,
+      });
+      setNotice(
+        `Correo "${cloudEmail.trim().toLowerCase()}" autorizado para compartir inventario y reportes en otras computadoras.`
+      );
+      setCloudEmail('');
+      setCloudDisplayName('');
+      setCloudRole('staff');
+      setCloudTabs([...DEFAULT_STAFF_MENU_TABS]);
+      setCloudModalOpen(false);
+    } catch (err) {
+      setCloudFormError(
+        err instanceof Error ? err.message : 'No se pudo autorizar el correo.'
+      );
+    } finally {
+      setCloudSaving(false);
+    }
+  };
+
+  const handleToggleGrantActive = async (grant: StoreAccessGrant) => {
+    setBusyUid(grant.id);
+    try {
+      await updateGoogleStoreAccess(grant.id, { active: !grant.active });
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : 'No se pudo actualizar el acceso.'
+      );
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const handleGrantRoleChange = async (
+    grant: StoreAccessGrant,
+    nextRole: 'admin' | 'staff'
+  ) => {
+    setBusyUid(grant.id);
+    try {
+      await updateGoogleStoreAccess(grant.id, { role: nextRole });
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : 'No se pudo cambiar el rol.'
+      );
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const handleRevokeGrant = async (grant: StoreAccessGrant) => {
+    setBusyUid(grant.id);
+    try {
+      await revokeGoogleStoreAccess(grant.id);
+      setNotice(`Se revocó el acceso en la nube para "${grant.email}".`);
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : 'No se pudo revocar el acceso.'
+      );
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -405,6 +539,171 @@ export function TeamManagementView({
           </button>
         </div>
       )}
+
+      {/* Automatic Multi-PC Cloud Synchronization */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              {cloudState.authorized ? (
+                <Cloud className="w-4 h-4 text-blue-700" />
+              ) : (
+                <CloudOff className="w-4 h-4 text-slate-500" />
+              )}
+              Sincronización Automática Multi-Computadora (Nube Compartida)
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed max-w-3xl">
+              {cloudState.authorized
+                ? `Conectado con ${cloudState.email}. Todos tus inventarios, ventas, garantías, reparaciones, reportes diarios y configuraciones se comparten automáticamente en tiempo real con tus demás computadoras.`
+                : 'Conecta tu cuenta de Google en esta computadora y en las demás PCs de tu tienda para compartir automáticamente inventarios, ventas, garantías, reparaciones y reportes diarios en tiempo real.'}
+            </p>
+            {cloudState.errorMessage && (
+              <p className="text-xs text-red-600 font-medium pt-1">
+                {cloudState.errorMessage}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!cloudState.authorized ? (
+              <button
+                type="button"
+                disabled={cloudConnecting}
+                onClick={() => void handleConnectGoogle()}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+              >
+                <Cloud className="w-4 h-4" />
+                {cloudConnecting ? 'Conectando...' : 'Conectar con Google'}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={cloudSyncingNow}
+                  onClick={() => void handleSyncCloudNow()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncingNow ? 'animate-spin' : ''}`} />
+                  {cloudSyncingNow ? 'Sincronizando...' : 'Sincronizar Ahora'}
+                </button>
+                {cloudState.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCloudEmail('');
+                      setCloudDisplayName('');
+                      setCloudRole('staff');
+                      setCloudTabs([...DEFAULT_STAFF_MENU_TABS]);
+                      setCloudFormError(null);
+                      setCloudModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <MailPlus className="w-3.5 h-3.5" />
+                    Autorizar otra PC / Correo
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void disconnectGoogleCloud()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg transition-colors cursor-pointer"
+                >
+                  Desconectar
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {cloudState.authorized && cloudState.role === 'admin' && (
+          <div className="border-t border-slate-100 pt-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-800">
+                Cuentas de Google autorizadas para acceder desde otras computadoras
+              </p>
+              <span className="text-[11px] text-slate-500">
+                Administrador principal: {BOOTSTRAP_ADMIN_EMAIL}
+              </span>
+            </div>
+
+            {cloudState.accessGrants.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                Puedes iniciar sesión en otras computadoras con el mismo correo ({cloudState.email}) o usar &quot;Autorizar otra PC / Correo&quot; para darle acceso a tus empleados con su propio Gmail.
+              </p>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
+                      <th className="py-2.5 px-3">Nombre / PC</th>
+                      <th className="py-2.5 px-3">Correo Google</th>
+                      <th className="py-2.5 px-3">Rol</th>
+                      <th className="py-2.5 px-3">Estado</th>
+                      <th className="py-2.5 px-3 text-right">Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {cloudState.accessGrants.map((grant) => (
+                      <tr key={grant.id} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-3 font-medium text-slate-900">
+                          {grant.displayName}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-slate-700">
+                          {grant.email}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <select
+                            disabled={busyUid === grant.id}
+                            value={grant.role}
+                            onChange={(e) =>
+                              void handleGrantRoleChange(
+                                grant,
+                                e.target.value === 'admin' ? 'admin' : 'staff'
+                              )
+                            }
+                            className="px-2 py-1 text-xs border border-slate-200 rounded-md bg-white"
+                          >
+                            <option value="staff">Usuario</option>
+                            <option value="admin">Administrador</option>
+                          </select>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`font-medium ${
+                              grant.active ? 'text-emerald-700' : 'text-red-600'
+                            }`}
+                          >
+                            {grant.active ? 'Activo' : 'Suspendido'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right space-x-3 whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={busyUid === grant.id}
+                            onClick={() => void handleToggleGrantActive(grant)}
+                            className="text-slate-700 hover:underline font-medium"
+                          >
+                            {grant.active ? 'Suspender' : 'Reactivar'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyUid === grant.id}
+                            onClick={() => void handleRevokeGrant(grant)}
+                            className="inline-flex items-center gap-1 text-red-600 hover:underline font-medium"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Quitar
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Role Permissions Comparison */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -882,6 +1181,118 @@ export function TeamManagementView({
                   className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 rounded-lg"
                 >
                   {savingPwd ? 'Guardando...' : 'Actualizar'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Authorize Google Email for Multi-PC Sync Modal */}
+      {cloudModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-lg">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Autorizar otra Computadora o Correo Google
+                </h2>
+                <p className="text-xs text-slate-500">
+                  La persona que entre con este correo compartirá inventario, ventas y reportes en tiempo real
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloudModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleSaveCloudGrant(e)}
+              className="p-6 space-y-4 overflow-y-auto"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Nombre o sucursal / caja
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={100}
+                    value={cloudDisplayName}
+                    onChange={(e) => setCloudDisplayName(e.target.value)}
+                    placeholder="ej. Caja 2 - Mostrador"
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Correo Google autorizado
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    maxLength={160}
+                    value={cloudEmail}
+                    onChange={(e) => setCloudEmail(e.target.value)}
+                    placeholder="ej. mostrador2@gmail.com"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Rol asignado
+                </label>
+                <select
+                  value={cloudRole}
+                  onChange={(e) => {
+                    const nextRole = e.target.value === 'admin' ? 'admin' : 'staff';
+                    setCloudRole(nextRole);
+                    setCloudTabs(
+                      nextRole === 'admin'
+                        ? [...DEFAULT_ADMIN_MENU_TABS]
+                        : [...DEFAULT_STAFF_MENU_TABS]
+                    );
+                  }}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-blue-600"
+                >
+                  <option value="staff">Usuario (Vendedor / Técnico)</option>
+                  <option value="admin">Administrador</option>
+                </select>
+              </div>
+
+              <MenuSelectorGrid
+                selectedTabs={cloudTabs}
+                onChange={setCloudTabs}
+                role={cloudRole}
+              />
+
+              {cloudFormError && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
+                  {cloudFormError}
+                </div>
+              )}
+
+              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCloudModalOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={cloudSaving || cloudTabs.length === 0}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 rounded-lg"
+                >
+                  {cloudSaving ? 'Guardando...' : 'Autorizar Acceso en Nube'}
                 </button>
               </div>
             </form>

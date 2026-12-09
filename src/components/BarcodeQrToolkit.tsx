@@ -962,6 +962,12 @@ export function PhoneConnectionPanel({
                     revisa que el Wi-Fi de Windows esté en red Privada o pulsa{' '}
                     <strong className="font-semibold text-slate-700">Permitir en Firewall</strong>.
                   </p>
+                  <p className="text-[11px] text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 leading-relaxed">
+                    Para descargar e instalar solo la app{' '}
+                    <strong className="font-semibold">Escáner POS</strong> en tu teléfono Android, abre el QR en modo{' '}
+                    <strong className="font-semibold">Video Continuo (HTTPS)</strong> o por cable USB y pulsa{' '}
+                    <strong className="font-semibold">Instalar App</strong> en la pantalla del teléfono.
+                  </p>
                 </div>
               </div>
             </div>

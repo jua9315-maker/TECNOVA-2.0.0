@@ -45,6 +45,24 @@ export type LocalStoreName =
   | 'repairs'
   | 'dailyReports';
 
+export type CloudSyncStoreName = Exclude<LocalStoreName, 'accounts'>;
+
+export type CloudSettingKey =
+  | 'receipt_settings'
+  | 'pos_settings'
+  | 'developer_system_settings'
+  | 'warranty_sheet_settings'
+  | 'app_appearance_settings'
+  | 'login_presentation_settings'
+  | 'custom_product_categories'
+  | 'installed_app_settings'
+  | 'visual_customization_settings';
+
+export type LocalMutationEvent =
+  | { kind: 'doc'; storeName: CloudSyncStoreName; docId: string; op: 'upsert' | 'delete' }
+  | { kind: 'setting'; settingKey: CloudSettingKey }
+  | { kind: 'bulk_import' };
+
 export interface StoredAccountRecord {
   uid: string;
   username: string;
@@ -105,6 +123,26 @@ const posSettingsListeners = new Set<(settings: PosSettings) => void>();
 const warrantySheetSettingsListeners = new Set<
   (settings: WarrantySheetSettings) => void
 >();
+const localMutationListeners = new Set<(event: LocalMutationEvent) => void>();
+
+export function subscribeLocalMutations(
+  callback: (event: LocalMutationEvent) => void
+): () => void {
+  localMutationListeners.add(callback);
+  return () => {
+    localMutationListeners.delete(callback);
+  };
+}
+
+function emitLocalMutation(event: LocalMutationEvent): void {
+  for (const cb of localMutationListeners) {
+    try {
+      cb(event);
+    } catch {
+      // ignore observer errors
+    }
+  }
+}
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let initPromise: Promise<void> | null = null;
@@ -734,7 +772,7 @@ export async function authenticateLocalUser(
   const clean = normalizeUsername(username);
   const accounts = await getAllRaw<StoredAccountRecord>('accounts');
   const match = accounts.find((a) => a.username.toLowerCase() === clean);
-  if (!match) {
+  if (!match || !match.salt || !match.passwordHash) {
     throw new Error('Usuario o contraseña incorrectos.');
   }
   const hash = await hashPassword(password, match.salt);
@@ -947,6 +985,7 @@ export async function saveLocalDoc<T extends Record<string, unknown>>(
   };
   await putOneRaw(storeName, payload);
   await notifyStore(storeName);
+  emitLocalMutation({ kind: 'doc', storeName, docId, op: 'upsert' });
 }
 
 export async function getLocalDoc<T>(
@@ -969,6 +1008,7 @@ export async function deleteLocalDoc(
   await ensureLocalDbReady();
   await deleteOneRaw(storeName, docId);
   await notifyStore(storeName);
+  emitLocalMutation({ kind: 'doc', storeName, docId, op: 'delete' });
 }
 
 export async function getReceiptSettings(): Promise<ReceiptSettings> {
@@ -1007,6 +1047,7 @@ export async function saveReceiptSettings(
   };
   await putOneRaw('meta', { key: 'receipt_settings', value: normalized });
   await notifyReceiptSettings(true);
+  emitLocalMutation({ kind: 'setting', settingKey: 'receipt_settings' });
   return normalized;
 }
 
@@ -1064,6 +1105,7 @@ export async function saveLoginPresentationSettings(
     value: normalized,
   });
   await notifyLoginPresentationSettings(true);
+  emitLocalMutation({ kind: 'setting', settingKey: 'login_presentation_settings' });
   return normalized;
 }
 
@@ -1124,6 +1166,7 @@ export async function saveAppAppearanceSettings(
     value: normalized,
   });
   await notifyAppAppearanceSettings(true);
+  emitLocalMutation({ kind: 'setting', settingKey: 'app_appearance_settings' });
   return normalized;
 }
 
@@ -1211,6 +1254,7 @@ export async function saveVisualCustomizationSettings(
     value: normalized,
   });
   await notifyVisualCustomizationSettings(true);
+  emitLocalMutation({ kind: 'setting', settingKey: 'visual_customization_settings' });
   return normalized;
 }
 
@@ -1272,6 +1316,7 @@ export async function saveInstalledAppSettings(
   };
   await putOneRaw('meta', { key: 'installed_app_settings', value: normalized });
   await notifyInstalledAppSettings(true);
+  emitLocalMutation({ kind: 'setting', settingKey: 'installed_app_settings' });
   return normalized;
 }
 
@@ -1394,6 +1439,7 @@ export async function saveDeveloperSystemSettings(
   };
   await putOneRaw('meta', { key: 'developer_system_settings', value: normalized });
   await notifyDeveloperSystemSettings(true);
+  emitLocalMutation({ kind: 'setting', settingKey: 'developer_system_settings' });
   return normalized;
 }
 
@@ -1460,6 +1506,7 @@ export async function saveCustomProductCategories(
     value: clean,
   });
   await notifyCustomProductCategories(true);
+  emitLocalMutation({ kind: 'setting', settingKey: 'custom_product_categories' });
   return clean;
 }
 
@@ -1544,6 +1591,7 @@ export async function savePosSettings(
   };
   await putOneRaw('meta', { key: 'pos_settings', value: normalized });
   await notifyPosSettings(true);
+  emitLocalMutation({ kind: 'setting', settingKey: 'pos_settings' });
   return normalized;
 }
 
@@ -1639,6 +1687,7 @@ export async function saveWarrantySheetSettings(
     value: normalized,
   });
   await notifyWarrantySheetSettings(true);
+  emitLocalMutation({ kind: 'setting', settingKey: 'warranty_sheet_settings' });
   return normalized;
 }
 
@@ -1853,6 +1902,7 @@ export async function importDesktopDatabaseJson(jsonText: string): Promise<{
       // ignore
     }
   }
+  emitLocalMutation({ kind: 'bulk_import' });
 
   return {
     products: parsed.products.length,
@@ -2292,4 +2342,132 @@ export async function resetSettingsToFactoryDefaults(
 
   return { resetKeys };
 }
+
+export async function getAllLocalDocsRaw<T>(
+  storeName: LocalStoreName
+): Promise<T[]> {
+  await ensureLocalDbReady();
+  return getAllRaw<T>(storeName);
+}
+
+export async function getMetaValueRaw<T>(key: string): Promise<T | null> {
+  await ensureLocalDbReady();
+  const row = await getOneRaw<{ key: string; value: T }>('meta', key);
+  return row ? row.value : null;
+}
+
+export async function setMetaValueRaw<T>(key: string, value: T): Promise<void> {
+  await ensureLocalDbReady();
+  await putOneRaw('meta', { key, value });
+}
+
+export async function applyCloudCollectionSnapshot(
+  storeName: CloudSyncStoreName,
+  cloudRecords: (Record<string, unknown> & WithTimestamps)[],
+  options: {
+    pendingUpsertIds: Set<string>;
+    pendingDeleteIds: Set<string>;
+    mirrorDeletions: boolean;
+  }
+): Promise<void> {
+  await ensureLocalDbReady();
+  const currentLocal = await getAllRaw<Record<string, unknown> & WithTimestamps>(
+    storeName
+  );
+  const localById = new Map<string, Record<string, unknown> & WithTimestamps>();
+  for (const item of currentLocal) {
+    const id = String(item.id || '');
+    if (id) localById.set(id, item);
+  }
+
+  const cloudById = new Map<string, Record<string, unknown> & WithTimestamps>();
+  for (const docItem of cloudRecords) {
+    const id = String(docItem.id || '');
+    if (id) cloudById.set(id, docItem);
+  }
+
+  const merged: Record<string, unknown>[] = [];
+  let changed = false;
+
+  for (const [id, remoteDoc] of cloudById.entries()) {
+    if (options.pendingDeleteIds.has(id)) {
+      continue;
+    }
+    const localDoc = localById.get(id);
+    if (!localDoc) {
+      merged.push(stripNonCloneable(remoteDoc));
+      changed = true;
+      continue;
+    }
+    const remoteUpdated = typeof remoteDoc.updatedAtMs === 'number' ? remoteDoc.updatedAtMs : 0;
+    const localUpdated = typeof localDoc.updatedAtMs === 'number' ? localDoc.updatedAtMs : 0;
+
+    if (options.pendingUpsertIds.has(id) && localUpdated >= remoteUpdated) {
+      merged.push(stripNonCloneable(localDoc));
+    } else {
+      merged.push(stripNonCloneable(remoteDoc));
+      if (remoteUpdated !== localUpdated || JSON.stringify(stripNonCloneable(remoteDoc)) !== JSON.stringify(stripNonCloneable(localDoc))) {
+        changed = true;
+      }
+    }
+  }
+
+  for (const [id, localDoc] of localById.entries()) {
+    if (cloudById.has(id)) continue;
+    if (options.pendingUpsertIds.has(id) || !options.mirrorDeletions) {
+      merged.push(stripNonCloneable(localDoc));
+    } else {
+      changed = true;
+    }
+  }
+
+  if (changed || merged.length !== currentLocal.length) {
+    await replaceStoreRecords(storeName, merged);
+    await notifyStore(storeName, true);
+  }
+}
+
+export async function applyCloudSettingSilent(
+  settingKey: CloudSettingKey,
+  remoteValue: unknown
+): Promise<void> {
+  await ensureLocalDbReady();
+  if (settingKey === 'custom_product_categories') {
+    if (!Array.isArray(remoteValue)) return;
+    const clean = remoteValue
+      .map((v) => String(v || '').trim().slice(0, 48))
+      .filter(Boolean);
+    await putOneRaw('meta', { key: 'custom_product_categories', value: clean });
+    await notifyCustomProductCategories(true);
+    return;
+  }
+
+  if (!remoteValue || typeof remoteValue !== 'object') return;
+  const incomingObj = remoteValue as Record<string, unknown>;
+  const currentRow = await getOneRaw<{ key: string; value: Record<string, unknown> }>(
+    'meta',
+    settingKey
+  );
+  const currentUpdated =
+    typeof currentRow?.value?.updatedAtMs === 'number'
+      ? currentRow.value.updatedAtMs
+      : 0;
+  const incomingUpdated =
+    typeof incomingObj.updatedAtMs === 'number' ? incomingObj.updatedAtMs : 0;
+
+  if (currentUpdated > 0 && incomingUpdated > 0 && currentUpdated > incomingUpdated + 1500) {
+    return;
+  }
+
+  await putOneRaw('meta', { key: settingKey, value: incomingObj });
+  if (settingKey === 'receipt_settings') await notifyReceiptSettings(true);
+  else if (settingKey === 'login_presentation_settings') await notifyLoginPresentationSettings(true);
+  else if (settingKey === 'app_appearance_settings') await notifyAppAppearanceSettings(true);
+  else if (settingKey === 'visual_customization_settings') await notifyVisualCustomizationSettings(true);
+  else if (settingKey === 'installed_app_settings') await notifyInstalledAppSettings(true);
+  else if (settingKey === 'developer_system_settings') await notifyDeveloperSystemSettings(true);
+  else if (settingKey === 'pos_settings') await notifyPosSettings(true);
+  else if (settingKey === 'warranty_sheet_settings') await notifyWarrantySheetSettings(true);
+}
+
 

@@ -1,12 +1,12 @@
 # Security Specification & Payload-First TDD
 
 ## 1. Data Invariants
-1. **Store Isolation & Identity Integrity**: Every business record (`products`, `sales`, `warranties`, `repairs`, `dailyReports`) belongs to `storeId == 'nexocell-main'` and records the authenticated, email-verified user UID (`updatedBy`, `sellerUid`, `createdBy`, `technicianUid`, `generatedByUid`).
-2. **Zero Self-Promotion**: Users creating their own `/users/{userId}` profile cannot set `role: 'admin'` unless their verified token email matches the bootstrapped administrator (`jua9315@gmail.com`) or they are modified by an existing admin in `/admins/{uid}`.
+1. **Store Isolation & Identity Integrity**: Every business record (`products`, `sales`, `warranties`, `repairs`, `dailyReports`, `storeSettings`, `storeAccess`) belongs to `storeId == 'nexocell-main'` and records the authenticated, email-verified user UID (`updatedBy`, `sellerUid`, `createdBy`, `technicianUid`, `generatedByUid`).
+2. **Zero Self-Promotion**: Users creating their own `/users/{userId}` or `/teamMembers/{userId}` profile cannot set `role: 'admin'` unless their verified token email matches the bootstrapped administrator (`jua9315@gmail.com`), they hold an active `'admin'` grant in `/storeAccess/{accessId}`, or they are modified by an existing admin in `/admins/{uid}`.
 3. **Immutable Audit Timestamps**: `createdAt` and `updatedAt` must equal `request.time` on creation, and `createdAt` is immutable on update while `updatedAt == request.time`.
-4. **Tiered Role Updates**: Staff members can adjust inventory stock/catalog details via barcode/QR scan, create sales, register warranties, and advance active repair tickets, but cannot alter `costPrice`, `active` archival status, void sales (`status: 'Anulada'`), or modify closed daily reports (`status: 'Cerrado'`).
-5. **Terminal State Locking**: Sales marked `'Anulada'`, repairs marked `'Entregado'` or `'Cancelado'`, and daily reports marked `'Cerrado'` cannot be modified by non-admin staff.
-6. **PII Isolation**: User records containing emails are readable only by the profile owner or an administrator, never via blanket `isSignedIn()` list queries.
+4. **Tiered Role Updates**: Active store members (verified Google accounts authorized via `/storeAccess` or admin bootstrap) can adjust inventory stock/catalog details, create sales, register warranties, advance active repair tickets, and update open daily reports, but cannot alter `costPrice`, `active` archival status, void/delete sales (`status: 'Anulada'`), change core store settings, or modify closed daily reports (`status: 'Cerrado'`).
+5. **Terminal State Locking**: Sales marked `'Anulada'`, warranties marked `'Vencida'` or `'Anulada'`, repairs marked `'Entregado'` or `'Cancelado'`, and daily reports marked `'Cerrado'` cannot be modified by non-admin staff.
+6. **PII Isolation**: User records and email access grants containing emails are readable only by the email/profile owner or an administrator, never via blanket `isSignedIn()` list queries.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Role Self-Elevation**: Unprivileged user attempts `POST /users/{uid}` with `{ role: "admin" }`. -> **MUST DENY**.
@@ -20,4 +20,4 @@
 9. **Terminal Repair Tampering**: Non-admin staff attempts to modify a repair ticket after `status == "Entregado"`. -> **MUST DENY**.
 10. **Closed Daily Report Mutation**: Non-admin staff attempts to overwrite a `dailyReports/{dateKey}` document with `status == "Cerrado"`. -> **MUST DENY**.
 11. **Oversized Array Exhaustion**: Client sends `items` array with 50 items or invalid element types on `sales`. -> **MUST DENY**.
-12. **Blanket User PII Scraping**: Staff user attempts `LIST /users` without restricting to own `uid`. -> **MUST DENY**.
+12. **Blanket PII Scraping**: Unprivileged user attempts `LIST /users` or `LIST /storeAccess` to harvest member emails. -> **MUST DENY**.

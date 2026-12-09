@@ -13,7 +13,25 @@ const APP_PORT = 41731;
 const LAN_BRIDGE_PORT = 41732;
 const LAN_HTTPS_PORT = 41733;
 const DIST_DIR = path.join(__dirname, '..', 'dist');
-const SESSION_PIN = String(crypto.randomInt(100000, 999999));
+let SESSION_PIN = String(crypto.randomInt(100000, 999999));
+
+async function loadOrCreateSessionPin() {
+  try {
+    const pinFile = path.join(app.getPath('userData'), 'lan-scanner-pin.txt');
+    if (fs.existsSync(pinFile)) {
+      const saved = (await fs.promises.readFile(pinFile, 'utf8')).trim();
+      if (/^\d{6}$/.test(saved)) {
+        SESSION_PIN = saved;
+        return SESSION_PIN;
+      }
+    }
+    await fs.promises.mkdir(app.getPath('userData'), { recursive: true });
+    await fs.promises.writeFile(pinFile, SESSION_PIN, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // fallback to in-memory random pin
+  }
+  return SESSION_PIN;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -52,6 +70,39 @@ let serverCertificate = null;
 let serverCertificateIps = [];
 let updatePromptOpen = false;
 let activeAdbPath = null;
+let pendingLegacyMigrationJson = null;
+let legacyMigrationResolve = null;
+
+function getMigrationFlagPath() {
+  return path.join(app.getPath('userData'), 'migrated-localhost-v1.flag');
+}
+
+function isAllowedAuthPopupUrl(rawUrl) {
+  if (!rawUrl || rawUrl === 'about:blank') return true;
+  if (
+    rawUrl.startsWith('http://localhost:') ||
+    rawUrl.startsWith('http://127.0.0.1:') ||
+    rawUrl.startsWith('blob:') ||
+    rawUrl.startsWith('data:')
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'biblioteca-inatec.firebaseapp.com' ||
+      host === 'accounts.google.com' ||
+      host.endsWith('.accounts.google.com') ||
+      host === 'apis.google.com' ||
+      host === 'www.google.com' ||
+      host === 'accounts.youtube.com'
+    );
+  } catch {
+    return false;
+  }
+}
 
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
@@ -1325,6 +1376,53 @@ function createLanRequestHandler() {
         return;
       }
 
+      if (pathname === '/api/migration/save-legacy' && req.method === 'POST') {
+        if (!isAllowedLocalOrigin()) {
+          sendJson(res, 403, { ok: false, error: 'Acceso local requerido' });
+          return;
+        }
+        let rawBody = '';
+        let aborted = false;
+        req.on('data', (chunk) => {
+          rawBody += chunk;
+          if (rawBody.length > 50 * 1024 * 1024) {
+            aborted = true;
+            sendJson(res, 413, { ok: false, error: 'Respaldo demasiado grande' });
+            req.destroy();
+          }
+        });
+        req.on('end', () => {
+          if (aborted) return;
+          pendingLegacyMigrationJson = rawBody;
+          if (legacyMigrationResolve) {
+            const done = legacyMigrationResolve;
+            legacyMigrationResolve = null;
+            done(true);
+          }
+          sendJson(res, 200, { ok: true });
+        });
+        return;
+      }
+
+      if (pathname === '/api/migration/consume-legacy' && req.method === 'GET') {
+        if (!isAllowedLocalOrigin()) {
+          sendJson(res, 403, { ok: false, error: 'Acceso local requerido' });
+          return;
+        }
+        const jsonText = pendingLegacyMigrationJson;
+        pendingLegacyMigrationJson = null;
+        try {
+          await fs.promises.writeFile(getMigrationFlagPath(), String(Date.now()), 'utf8');
+        } catch {
+          // ignore flag write errors
+        }
+        sendJson(res, 200, {
+          ok: Boolean(jsonText),
+          jsonText: jsonText || null,
+        });
+        return;
+      }
+
       serveStaticFile(req, res);
   };
 }
@@ -1381,7 +1479,70 @@ async function startLanBridgeServer() {
   return { bridge, secureBridge };
 }
 
-function createMainWindow(port, lanPort) {
+async function captureLegacyIndexedDb(port, lanPort) {
+  const legacyDir = path.join(
+    app.getPath('userData'),
+    'IndexedDB',
+    `http_127.0.0.1_${port}.indexeddb.leveldb`
+  );
+  const flagPath = getMigrationFlagPath();
+  if (!fs.existsSync(legacyDir) || fs.existsSync(flagPath)) {
+    return false;
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let hiddenWin = null;
+    const finish = (migrated) => {
+      if (settled) return;
+      settled = true;
+      legacyMigrationResolve = null;
+      if (hiddenWin && !hiddenWin.isDestroyed()) {
+        hiddenWin.close();
+      }
+      if (!migrated) {
+        try {
+          fs.writeFileSync(flagPath, String(Date.now()), 'utf8');
+        } catch {
+          // ignore flag errors
+        }
+      }
+      resolve(migrated);
+    };
+
+    legacyMigrationResolve = () => finish(true);
+    const timer = setTimeout(() => finish(false), 7000);
+
+    try {
+      hiddenWin = new BrowserWindow({
+        show: false,
+        width: 480,
+        height: 360,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: false,
+        },
+      });
+      hiddenWin.on('closed', () => {
+        clearTimeout(timer);
+        if (!settled) finish(Boolean(pendingLegacyMigrationJson));
+      });
+      const exportUrl = lanPort
+        ? `http://127.0.0.1:${port}/?export-migration=1&lanBridgePort=${lanPort}`
+        : `http://127.0.0.1:${port}/?export-migration=1`;
+      void hiddenWin.loadURL(exportUrl).catch(() => {
+        clearTimeout(timer);
+        finish(false);
+      });
+    } catch {
+      clearTimeout(timer);
+      finish(false);
+    }
+  });
+}
+
+function createMainWindow(port, lanPort, importMigration = false) {
   activeAppPort = port;
   const iconPath = path.join(DIST_DIR, 'pwa-512x512.png');
 
@@ -1402,7 +1563,18 @@ function createMainWindow(port, lanPort) {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://127.0.0.1') || url.startsWith('blob:') || url.startsWith('data:')) {
+    if (isAllowedAuthPopupUrl(url)) {
+      if (!url || url === 'about:blank' || url.startsWith('https://')) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 520,
+            height: 680,
+            autoHideMenuBar: true,
+            parent: mainWindow || undefined,
+          },
+        };
+      }
       return { action: 'allow' };
     }
     if (url.startsWith('https://') || url.startsWith('http://')) {
@@ -1412,9 +1584,13 @@ function createMainWindow(port, lanPort) {
     return { action: 'allow' };
   });
 
-  const targetUrl = lanPort
-    ? `http://127.0.0.1:${port}/?lanBridgePort=${lanPort}`
-    : `http://127.0.0.1:${port}/`;
+  const targetParams = new URLSearchParams();
+  if (lanPort) targetParams.set('lanBridgePort', String(lanPort));
+  if (importMigration) targetParams.set('import-migration', '1');
+  const queryString = targetParams.toString();
+  const targetUrl = queryString
+    ? `http://localhost:${port}/?${queryString}`
+    : `http://localhost:${port}/`;
   void mainWindow.loadURL(targetUrl);
 
   mainWindow.on('closed', () => {
@@ -1436,12 +1612,18 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     try {
+      await loadOrCreateSessionPin();
       const started = await startStaticServer();
       server = started.server;
+      activeAppPort = started.port;
       const lanServers = await startLanBridgeServer();
       lanServer = lanServers.bridge;
       lanHttpsServer = lanServers.secureBridge;
-      createMainWindow(started.port, activeLanPort);
+      const shouldImportMigration = await captureLegacyIndexedDb(
+        started.port,
+        activeLanPort
+      );
+      createMainWindow(started.port, activeLanPort, shouldImportMigration);
       scheduleUpdateChecks();
     } catch (err) {
       console.error('Error al iniciar TECNOVA:', err);

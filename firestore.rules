@@ -25,52 +25,74 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isUsernamePasswordAccount() {
       return isSignedIn() &&
-        request.auth.token.firebase.sign_in_provider == 'password' &&
-        request.auth.token.email is string &&
-        request.auth.token.email.matches('^[a-zA-Z0-9._-]+@nexocell\\.local$');
-    }
-
-    function isAuthenticatedAccount() {
-      return isVerifiedUser() || isUsernamePasswordAccount();
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string;
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'jua9315@gmail.com';
+      return isVerifiedUser() && request.auth.token.email.lower() == 'jua9315@gmail.com';
+    }
+
+    function emailToAccessId(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function myAccessId() {
+      return emailToAccessId(request.auth.token.email);
+    }
+
+    function hasActiveAccessGrant() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/storeAccess/$(myAccessId())) &&
+        get(/databases/$(database)/documents/storeAccess/$(myAccessId())).data.active == true &&
+        get(/databases/$(database)/documents/storeAccess/$(myAccessId())).data.storeId == 'nexocell-main' &&
+        get(/databases/$(database)/documents/storeAccess/$(myAccessId())).data.email == request.auth.token.email.lower();
+    }
+
+    function hasAdminAccessGrant() {
+      return hasActiveAccessGrant() &&
+        get(/databases/$(database)/documents/storeAccess/$(myAccessId())).data.role == 'admin';
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() || (
-        isAuthenticatedAccount() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isBootstrappedAdmin() ||
+        hasAdminAccessGrant() ||
+        (
+          isVerifiedUser() &&
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
     }
 
     function isOwner(userId) {
-      return isAuthenticatedAccount() && request.auth.uid == userId;
+      return isVerifiedUser() && request.auth.uid == userId;
     }
 
     function isActiveStoreMember() {
-      return isAdmin() || (
-        isAuthenticatedAccount() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
-      );
+      return isAdmin() ||
+        hasActiveAccessGrant() ||
+        (
+          isVerifiedUser() &&
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.storeId == 'nexocell-main'
+        );
     }
 
     // 2. Entity Validation Helpers (Anti-Update-Gap)
+    function isValidAllowedTabs(tabs) {
+      return tabs is list && tabs.size() >= 1 && tabs.size() <= 10 && tabs[0] is string;
+    }
+
     function isValidUserProfile(data) {
-      return data.keys().hasAll(['uid', 'username', 'email', 'displayName', 'role', 'active', 'storeId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'username', 'email', 'displayName', 'role', 'active', 'storeId', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['uid', 'username', 'email', 'displayName', 'role', 'allowedTabs', 'active', 'storeId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'email', 'displayName', 'role', 'allowedTabs', 'active', 'storeId', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9._-]+$') &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
         data.role in ['admin', 'staff'] &&
+        isValidAllowedTabs(data.allowedTabs) &&
         data.active is bool &&
         data.storeId == 'nexocell-main' &&
         data.createdAt is timestamp &&
@@ -78,12 +100,13 @@ service cloud.firestore {
     }
 
     function isValidTeamMember(data) {
-      return data.keys().hasAll(['uid', 'username', 'displayName', 'role', 'active', 'storeId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'username', 'displayName', 'role', 'active', 'storeId', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['uid', 'username', 'displayName', 'role', 'allowedTabs', 'active', 'storeId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'displayName', 'role', 'allowedTabs', 'active', 'storeId', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9._-]+$') &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
         data.role in ['admin', 'staff'] &&
+        isValidAllowedTabs(data.allowedTabs) &&
         data.active is bool &&
         data.storeId == 'nexocell-main' &&
         data.createdAt is timestamp &&
@@ -96,6 +119,41 @@ service cloud.firestore {
         isValidId(data.uid) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
         data.createdAt is timestamp;
+    }
+
+    function isValidStoreAccessGrant(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'allowedTabs', 'active', 'storeId', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'displayName', 'role', 'allowedTabs', 'active', 'storeId', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 && data.email == data.email.lower() &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.role in ['admin', 'staff'] &&
+        isValidAllowedTabs(data.allowedTabs) &&
+        data.active is bool &&
+        data.storeId == 'nexocell-main' &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoreSettingDoc(data) {
+      return data.keys().hasAll(['settingKey', 'payloadJson', 'updatedBy', 'storeId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['settingKey', 'payloadJson', 'updatedBy', 'storeId', 'createdAt', 'updatedAt']) &&
+        data.settingKey in [
+          'receipt_settings',
+          'pos_settings',
+          'developer_system_settings',
+          'warranty_sheet_settings',
+          'app_appearance_settings',
+          'login_presentation_settings',
+          'custom_product_categories',
+          'installed_app_settings',
+          'visual_customization_settings'
+        ] &&
+        data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 700000 &&
+        isValidId(data.updatedBy) &&
+        data.storeId == 'nexocell-main' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isValidProduct(data) {
@@ -117,8 +175,8 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
         data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 60 &&
         data.model is string && data.model.size() >= 1 && data.model.size() <= 80 &&
-        data.category in ['Smartphones', 'Accesorios', 'Cargadores y Cables', 'Audio', 'Pantallas y Repuestos', 'Protección'] &&
-        data.condition in ['Nuevo', 'Seminuevo', 'Repuesto'] &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 48 &&
+        data.condition is string && data.condition.size() >= 1 && data.condition.size() <= 40 &&
         data.storage is string && data.storage.size() <= 32 &&
         data.color is string && data.color.size() <= 40 &&
         data.costPrice is number && data.costPrice >= 0 &&
@@ -130,7 +188,7 @@ service cloud.firestore {
         data.supplier is string && data.supplier.size() <= 80 &&
         data.location is string && data.location.size() <= 60 &&
         data.description is string && data.description.size() <= 500 &&
-        data.imageUrl is string && data.imageUrl.size() <= 300 &&
+        data.imageUrl is string && data.imageUrl.size() <= 300000 &&
         data.active is bool &&
         data.storeId == 'nexocell-main' &&
         isValidId(data.updatedBy) &&
@@ -141,13 +199,17 @@ service cloud.firestore {
     function isValidSale(data) {
       return data.keys().hasAll([
           'saleNumber', 'dateKey', 'customerName', 'customerPhone', 'paymentMethod',
-          'items', 'subtotal', 'discount', 'total', 'totalCost', 'profit',
-          'sellerUid', 'sellerName', 'status', 'storeId', 'createdAt', 'updatedAt'
+          'items', 'subtotal', 'discount', 'taxRate', 'taxAmount', 'taxIncluded', 'taxLabel',
+          'total', 'amountTendered', 'changeAmount', 'totalCost', 'profit',
+          'sellerUid', 'sellerName', 'status', 'cancelReason', 'cancelledByName', 'cancelledAtMs',
+          'storeId', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
           'saleNumber', 'dateKey', 'customerName', 'customerPhone', 'paymentMethod',
-          'items', 'subtotal', 'discount', 'total', 'totalCost', 'profit',
-          'sellerUid', 'sellerName', 'status', 'storeId', 'createdAt', 'updatedAt'
+          'items', 'subtotal', 'discount', 'taxRate', 'taxAmount', 'taxIncluded', 'taxLabel',
+          'total', 'amountTendered', 'changeAmount', 'totalCost', 'profit',
+          'sellerUid', 'sellerName', 'status', 'cancelReason', 'cancelledByName', 'cancelledAtMs',
+          'storeId', 'createdAt', 'updatedAt'
         ]) &&
         data.saleNumber is string && data.saleNumber.size() >= 3 && data.saleNumber.size() <= 40 && data.saleNumber.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
@@ -157,12 +219,21 @@ service cloud.firestore {
         data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map &&
         data.subtotal is number && data.subtotal >= 0 &&
         data.discount is number && data.discount >= 0 &&
+        data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100 &&
+        data.taxAmount is number && data.taxAmount >= 0 &&
+        data.taxIncluded is bool &&
+        data.taxLabel is string && data.taxLabel.size() <= 20 &&
         data.total is number && data.total >= 0 &&
+        data.amountTendered is number && data.amountTendered >= 0 &&
+        data.changeAmount is number && data.changeAmount >= 0 &&
         data.totalCost is number && data.totalCost >= 0 &&
         data.profit is number &&
         isValidId(data.sellerUid) &&
         data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 100 &&
         data.status in ['Completada', 'Anulada'] &&
+        data.cancelReason is string && data.cancelReason.size() <= 240 &&
+        data.cancelledByName is string && data.cancelledByName.size() <= 100 &&
+        data.cancelledAtMs is number && data.cancelledAtMs >= 0 &&
         data.storeId == 'nexocell-main' &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -189,7 +260,7 @@ service cloud.firestore {
         data.purchaseDate is string && data.purchaseDate.size() == 10 && data.purchaseDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         data.expiresDate is string && data.expiresDate.size() == 10 && data.expiresDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         data.warrantyMonths is number && data.warrantyMonths >= 0 && data.warrantyMonths <= 60 &&
-        data.status in ['Vigente', 'En Revisión', 'Reclamada', 'Vencida'] &&
+        data.status in ['Vigente', 'En Revisión', 'Reclamada', 'Vencida', 'Anulada'] &&
         data.notes is string && data.notes.size() <= 500 &&
         isValidId(data.createdBy) &&
         data.storeId == 'nexocell-main' &&
@@ -267,9 +338,9 @@ service cloud.firestore {
     // 3. Collection Rules
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isBootstrappedAdmin() || (isAuthenticatedAccount() && resource.data.uid == request.auth.uid);
+      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(userId) &&
-        isAuthenticatedAccount() &&
+        isVerifiedUser() &&
         isValidUserProfile(incoming()) &&
         incoming().uid == userId &&
         incoming().createdAt == request.time &&
@@ -278,11 +349,14 @@ service cloud.firestore {
           isAdmin() ||
           (
             incoming().uid == request.auth.uid &&
-            (isBootstrappedAdmin() || (incoming().role == 'staff' && incoming().active == true))
+            incoming().email == request.auth.token.email.lower() &&
+            hasActiveAccessGrant() &&
+            incoming().role == 'staff' &&
+            incoming().active == true
           )
         );
       allow update: if isValidId(userId) &&
-        isAuthenticatedAccount() &&
+        isVerifiedUser() &&
         isValidUserProfile(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().email == existing().email &&
@@ -298,9 +372,9 @@ service cloud.firestore {
 
     match /teamMembers/{userId} {
       allow get: if isValidId(userId) && isActiveStoreMember();
-      allow list: if isAuthenticatedAccount() && resource.data.storeId == 'nexocell-main';
+      allow list: if isActiveStoreMember() && resource.data.storeId == 'nexocell-main';
       allow create: if isValidId(userId) &&
-        isAuthenticatedAccount() &&
+        isVerifiedUser() &&
         isValidTeamMember(incoming()) &&
         incoming().uid == userId &&
         incoming().createdAt == request.time &&
@@ -309,11 +383,13 @@ service cloud.firestore {
           isAdmin() ||
           (
             incoming().uid == request.auth.uid &&
-            (isBootstrappedAdmin() || (incoming().role == 'staff' && incoming().active == true))
+            hasActiveAccessGrant() &&
+            incoming().role == 'staff' &&
+            incoming().active == true
           )
         );
       allow update: if isValidId(userId) &&
-        isAuthenticatedAccount() &&
+        isVerifiedUser() &&
         isValidTeamMember(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().storeId == existing().storeId &&
@@ -333,14 +409,60 @@ service cloud.firestore {
         isValidAdminRecord(incoming()) &&
         incoming().uid == userId &&
         incoming().createdAt == request.time &&
-        ((isBootstrappedAdmin() && userId == request.auth.uid) || isAdmin());
+        (((isBootstrappedAdmin() || hasAdminAccessGrant()) && userId == request.auth.uid) || isAdmin());
       allow update: if false;
       allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
     }
 
+    match /storeAccess/{accessId} {
+      allow get: if isValidId(accessId) &&
+        isVerifiedUser() &&
+        (isAdmin() || accessId == myAccessId());
+      allow list: if isAdmin() && resource.data.storeId == 'nexocell-main';
+      allow create: if isValidId(accessId) &&
+        isAdmin() &&
+        isValidStoreAccessGrant(incoming()) &&
+        accessId == emailToAccessId(incoming().email) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(accessId) &&
+        isAdmin() &&
+        isValidStoreAccessGrant(incoming()) &&
+        incoming().email == existing().email &&
+        incoming().storeId == existing().storeId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'allowedTabs', 'active', 'updatedAt']);
+      allow delete: if isValidId(accessId) && isAdmin();
+    }
+
+    match /storeSettings/{settingKey} {
+      allow get: if isValidId(settingKey) && isActiveStoreMember();
+      allow list: if isActiveStoreMember() && resource.data.storeId == 'nexocell-main';
+      allow create: if isValidId(settingKey) &&
+        isValidStoreSettingDoc(incoming()) &&
+        incoming().settingKey == settingKey &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (isActiveStoreMember() && settingKey == 'custom_product_categories'));
+      allow update: if isValidId(settingKey) &&
+        isValidStoreSettingDoc(incoming()) &&
+        incoming().settingKey == existing().settingKey &&
+        incoming().storeId == existing().storeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedBy', 'updatedAt']) &&
+        (isAdmin() || (isActiveStoreMember() && settingKey == 'custom_product_categories'));
+      allow delete: if isValidId(settingKey) && isAdmin();
+    }
+
     match /products/{productId} {
       allow get: if isValidId(productId) && isActiveStoreMember();
-      allow list: if isAuthenticatedAccount() && resource.data.storeId == 'nexocell-main';
+      allow list: if isActiveStoreMember() && resource.data.storeId == 'nexocell-main';
       allow create: if isValidId(productId) &&
         isActiveStoreMember() &&
         isValidProduct(incoming()) &&
@@ -370,7 +492,7 @@ service cloud.firestore {
 
     match /sales/{saleId} {
       allow get: if isValidId(saleId) && isActiveStoreMember();
-      allow list: if isAuthenticatedAccount() && resource.data.storeId == 'nexocell-main';
+      allow list: if isActiveStoreMember() && resource.data.storeId == 'nexocell-main';
       allow create: if isValidId(saleId) &&
         isActiveStoreMember() &&
         isValidSale(incoming()) &&
@@ -385,13 +507,13 @@ service cloud.firestore {
         incoming().storeId == existing().storeId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
-      allow delete: if false;
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelReason', 'cancelledByName', 'cancelledAtMs', 'updatedAt']);
+      allow delete: if isValidId(saleId) && isAdmin();
     }
 
     match /warranties/{warrantyId} {
       allow get: if isValidId(warrantyId) && isActiveStoreMember();
-      allow list: if isAuthenticatedAccount() && resource.data.storeId == 'nexocell-main';
+      allow list: if isActiveStoreMember() && resource.data.storeId == 'nexocell-main';
       allow create: if isValidId(warrantyId) &&
         isActiveStoreMember() &&
         isValidWarranty(incoming()) &&
@@ -408,7 +530,7 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
-            existing().status != 'Vencida' &&
+            !(existing().status in ['Vencida', 'Anulada']) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
           )
         );
@@ -417,7 +539,7 @@ service cloud.firestore {
 
     match /repairs/{repairId} {
       allow get: if isValidId(repairId) && isActiveStoreMember();
-      allow list: if isAuthenticatedAccount() && resource.data.storeId == 'nexocell-main';
+      allow list: if isActiveStoreMember() && resource.data.storeId == 'nexocell-main';
       allow create: if isValidId(repairId) &&
         isActiveStoreMember() &&
         isValidRepairTicket(incoming()) &&
@@ -446,7 +568,7 @@ service cloud.firestore {
 
     match /dailyReports/{dateKey} {
       allow get: if isValidId(dateKey) && isActiveStoreMember();
-      allow list: if isAuthenticatedAccount() && resource.data.storeId == 'nexocell-main';
+      allow list: if isActiveStoreMember() && resource.data.storeId == 'nexocell-main';
       allow create: if isValidId(dateKey) &&
         isActiveStoreMember() &&
         isValidDailyReport(incoming()) &&

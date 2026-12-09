@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
+  deriveUsernameFromEmail,
   isValidUsername,
   normalizeUsername,
+  STORE_ID,
   type TeamMember,
   type UserProfile,
   type UserRole,
@@ -16,11 +18,21 @@ import {
   subscribeLocalStore,
   toUserProfile,
 } from '../lib/localDb';
+import {
+  ensureCloudSyncInitialized,
+  getCloudSyncState,
+  signInWithGoogleCloud,
+  signOutGoogleCloud,
+  subscribeCloudSyncState,
+  syncNowWithCloud,
+  type CloudSyncState,
+} from '../lib/cloudSync';
 
 export interface LocalAuthUser {
   uid: string;
   username: string;
   displayName: string;
+  authMode?: 'local' | 'google';
 }
 
 interface AuthContextValue {
@@ -31,13 +43,34 @@ interface AuthContextValue {
   actualRole: UserRole;
   activeViewRole: UserRole;
   isDefaultAdminPasswordActive: boolean;
+  cloudState: CloudSyncState;
   setActiveViewRole: (role: UserRole) => void;
   signInWithUsername: (username: string, password: string) => Promise<void>;
+  signInWithGoogle: () => Promise<void>;
+  disconnectGoogleCloud: () => Promise<void>;
+  syncCloudNow: () => Promise<void>;
   signOut: () => Promise<void>;
   clearAuthError: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+function buildGoogleProfile(cloud: CloudSyncState): UserProfile {
+  const email = cloud.email || '';
+  const username = deriveUsernameFromEmail(email);
+  const role: UserRole = cloud.role === 'admin' ? 'admin' : 'staff';
+  return {
+    id: cloud.uid || 'google_user',
+    uid: cloud.uid || 'google_user',
+    username,
+    email,
+    displayName: cloud.displayName || username,
+    role,
+    allowedTabs: cloud.allowedTabs,
+    active: cloud.authorized,
+    storeId: STORE_ID,
+  };
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<LocalAuthUser | null>(null);
@@ -47,9 +80,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [activeViewRole, setActiveViewRole] = useState<UserRole>('staff');
   const [isDefaultAdminPasswordActive, setIsDefaultAdminPasswordActive] =
     useState(false);
+  const [cloudState, setCloudState] = useState<CloudSyncState>(() =>
+    getCloudSyncState()
+  );
 
   useEffect(() => {
     let active = true;
+    ensureCloudSyncInitialized();
 
     async function bootstrapSession() {
       try {
@@ -65,6 +102,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               uid: account.uid,
               username: account.username,
               displayName: account.displayName,
+              authMode: 'local',
             });
             setProfile(toUserProfile(account));
             setActiveViewRole(account.role);
@@ -87,6 +125,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     void bootstrapSession();
 
+    const unsubCloud = subscribeCloudSyncState((nextCloud) => {
+      if (!active) return;
+      setCloudState(nextCloud);
+
+      setUser((currentUser) => {
+        if (currentUser && currentUser.authMode !== 'google') {
+          return currentUser;
+        }
+        if (nextCloud.authorized && nextCloud.uid) {
+          const googleProfile = buildGoogleProfile(nextCloud);
+          setProfile(googleProfile);
+          setActiveViewRole((prev) =>
+            currentUser?.authMode === 'google'
+              ? prev === 'staff' && googleProfile.role === 'admin'
+                ? 'staff'
+                : googleProfile.role
+              : googleProfile.role
+          );
+          return {
+            uid: nextCloud.uid,
+            username: googleProfile.username,
+            displayName: googleProfile.displayName,
+            authMode: 'google',
+          };
+        }
+        if (currentUser?.authMode === 'google' && !nextCloud.firebaseUser) {
+          setProfile(null);
+          return null;
+        }
+        return currentUser;
+      });
+    });
+
     const unsubAccounts = subscribeLocalStore<TeamMember>(
       'accounts',
       async (members) => {
@@ -94,7 +165,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (active) setIsDefaultAdminPasswordActive(untouched);
 
         setUser((currentUser) => {
-          if (!currentUser) return null;
+          if (!currentUser || currentUser.authMode === 'google') return currentUser;
           const matched = members.find((m) => m.uid === currentUser.uid);
           if (matched) {
             setProfile((prev) =>
@@ -120,6 +191,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       active = false;
+      unsubCloud();
       unsubAccounts();
     };
   }, []);
@@ -144,6 +216,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         uid: account.uid,
         username: account.username,
         displayName: account.displayName,
+        authMode: 'local',
       });
       setProfile(toUserProfile(account));
       setActiveViewRole(account.role);
@@ -158,11 +231,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const signInWithGoogle = async () => {
+    setAuthError(null);
+    try {
+      const nextCloud = await signInWithGoogleCloud();
+      if (!nextCloud.authorized) {
+        setAuthError(
+          nextCloud.errorMessage ||
+            'Tu cuenta de Google aún no está autorizada para acceder a esta tienda.'
+        );
+      }
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo iniciar sesión con Google.'
+      );
+    }
+  };
+
+  const disconnectGoogleCloud = async () => {
+    await signOutGoogleCloud();
+  };
+
+  const syncCloudNow = async () => {
+    await syncNowWithCloud();
+  };
+
   const signOut = async () => {
+    const wasGoogleSession = user?.authMode === 'google';
     await setSessionUid(null);
     setUser(null);
     setProfile(null);
     setActiveViewRole('staff');
+    if (wasGoogleSession) {
+      await signOutGoogleCloud();
+    }
   };
 
   const actualRole: UserRole =
@@ -195,8 +299,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             ? activeViewRole
             : 'staff',
         isDefaultAdminPasswordActive,
+        cloudState,
         setActiveViewRole: handleSetViewRole,
         signInWithUsername,
+        signInWithGoogle,
+        disconnectGoogleCloud,
+        syncCloudNow,
         signOut,
         clearAuthError: () => setAuthError(null),
       }}
