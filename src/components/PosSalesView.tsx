@@ -18,6 +18,7 @@ import {
   Smartphone,
   Tag,
   Trash2,
+  Usb,
   X,
 } from 'lucide-react';
 import {
@@ -44,7 +45,18 @@ import {
 } from '../types/store';
 import { processPosSale } from '../lib/storeOperations';
 import { subscribeCustomProductCategories } from '../lib/localDb';
-import { extractCodeToken, QrCodeImg } from './BarcodeQrToolkit';
+import {
+  BarcodeCaptureModal,
+  extractCodeToken,
+  getLanBridgeBaseUrl,
+  QrCodeImg,
+} from './BarcodeQrToolkit';
+import {
+  detectUsbPhonesFromBridge,
+  extractImeiToken,
+  UsbPhoneImeiModal,
+  type UsbDetectedPhone,
+} from './UsbPhoneImeiModal';
 import { CancelSaleModal, CancelSalePanel } from './CancelSaleSection';
 import { ReceiptPreviewModal } from './ReceiptPreviewModal';
 import { WarrantySheetModal } from './WarrantySheetModal';
@@ -202,6 +214,17 @@ export function PosSalesView({
     sale: Sale;
   } | null>(null);
   const [customCategories, setCustomCategories] = useState<string[]>([]);
+  const [usbBridgeAvailable] = useState<boolean>(() =>
+    Boolean(getLanBridgeBaseUrl())
+  );
+  const [usbModalTargetId, setUsbModalTargetId] = useState<string | null>(null);
+  const [cameraImeiTargetId, setCameraImeiTargetId] = useState<string | null>(null);
+  const [usbAutoBanner, setUsbAutoBanner] = useState<{
+    kind: 'ok' | 'info';
+    message: string;
+    device?: UsbDetectedPhone;
+    targetProductId?: string;
+  } | null>(null);
 
   useEffect(() => {
     return subscribeCustomProductCategories(setCustomCategories);
@@ -210,6 +233,7 @@ export function PosSalesView({
   useEffect(() => {
     if (cart.length === 0) {
       setCashTenderedInput('');
+      setUsbAutoBanner(null);
       if (posSettings.defaultPaymentMethod) {
         setPaymentMethod(posSettings.defaultPaymentMethod);
       }
@@ -277,6 +301,35 @@ export function PosSalesView({
     );
   };
 
+  const addToCartWithImei = (product: Product, imeiValue: string) => {
+    if (!allowNegativeStock && product.stock <= 0) return;
+    const cleanImei = extractImeiToken(imeiValue).slice(0, 40);
+    setCompletedReceipt(null);
+    setError(null);
+    setCart((prev) => {
+      const idx = prev.findIndex((i) => i.product.id === product.id);
+      if (idx >= 0) {
+        const currentQty = prev[idx].quantity;
+        const copy = [...prev];
+        if (!prev[idx].imei.trim()) {
+          copy[idx] = { ...copy[idx], imei: cleanImei };
+          return copy;
+        }
+        if (!allowNegativeStock && currentQty >= product.stock) return prev;
+        copy[idx] = {
+          ...copy[idx],
+          quantity: currentQty + 1,
+          imei: cleanImei || copy[idx].imei,
+        };
+        return copy;
+      }
+      return [...prev, { product, quantity: 1, imei: cleanImei }];
+    });
+    if (posSettings.playSoundFeedback) {
+      playPosBeep('add');
+    }
+  };
+
   const updateCartImei = (productId: string, imei: string) => {
     setCart((prev) =>
       prev.map((item) =>
@@ -284,6 +337,99 @@ export function PosSalesView({
       )
     );
   };
+
+  const pendingImeiCartItem = useMemo(
+    () =>
+      cart.find(
+        (c) =>
+          (c.product.imeiRequired || c.product.category === 'Smartphones') &&
+          !c.imei.trim()
+      ),
+    [cart]
+  );
+
+  const catalogPhoneProducts = useMemo(() => {
+    const active = products.filter(
+      (p) => p.active && (allowNegativeStock || p.stock > 0)
+    );
+    const prioritized = active.filter(
+      (p) => p.imeiRequired || p.category === 'Smartphones'
+    );
+    return prioritized.length > 0 ? prioritized : active;
+  }, [products, allowNegativeStock]);
+
+  useEffect(() => {
+    if (!usbBridgeAvailable || subTab !== 'pos' || !pendingImeiCartItem) {
+      return;
+    }
+    let cancelled = false;
+
+    const probeUsb = async () => {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 3200);
+      try {
+        const report = await detectUsbPhonesFromBridge(controller.signal);
+        if (cancelled || !report?.devices) return;
+
+        const usedImeis = new Set(
+          cart.map((c) => c.imei.trim()).filter(Boolean)
+        );
+        const ready = report.devices.find(
+          (d) => d.imei && !usedImeis.has(d.imei)
+        );
+        if (ready) {
+          setCart((prev) =>
+            prev.map((item) =>
+              item.product.id === pendingImeiCartItem.product.id &&
+              !item.imei.trim()
+                ? { ...item, imei: ready.imei.slice(0, 40) }
+                : item
+            )
+          );
+          if (posSettings.playSoundFeedback) {
+            playPosBeep('add');
+          }
+          setUsbAutoBanner({
+            kind: 'ok',
+            message: `IMEI ${ready.imei} detectado por USB (${ready.name}) y agregado a ${pendingImeiCartItem.product.name}.`,
+            device: ready,
+            targetProductId: pendingImeiCartItem.product.id,
+          });
+          return;
+        }
+
+        const connectedPending = report.devices.find((d) => !d.imei);
+        if (connectedPending) {
+          setUsbAutoBanner({
+            kind: 'info',
+            message: `${connectedPending.name}: ${connectedPending.statusMessage}`,
+            device: connectedPending,
+            targetProductId: pendingImeiCartItem.product.id,
+          });
+        }
+      } catch {
+        // Ignore transient polling abort/errors
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    };
+
+    void probeUsb();
+    const interval = window.setInterval(() => {
+      void probeUsb();
+    }, 3500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [
+    usbBridgeAvailable,
+    subTab,
+    pendingImeiCartItem,
+    cart,
+    posSettings.playSoundFeedback,
+  ]);
 
   const availableCategories = useMemo(() => {
     const base = [...PRODUCT_CATEGORIES] as string[];
@@ -769,6 +915,20 @@ export function PosSalesView({
                 </div>
                 <button
                   type="button"
+                  onClick={() =>
+                    setUsbModalTargetId(
+                      pendingImeiCartItem?.product.id || '__auto__'
+                    )
+                  }
+                  title="Detectar IMEI de un teléfono encendido conectado por USB"
+                  className="inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Usb className="w-4 h-4 text-blue-700" />
+                  <span className="hidden sm:inline">Detectar IMEI USB</span>
+                  <span className="sm:hidden">USB</span>
+                </button>
+                <button
+                  type="button"
                   onClick={onOpenScanner}
                   title="Escanear código de barras con cámara o teléfono"
                   className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
@@ -1116,6 +1276,60 @@ export function PosSalesView({
               </div>
             )}
 
+            {usbAutoBanner && (
+              <div
+                className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  usbAutoBanner.kind === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <Usb className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="leading-snug">{usbAutoBanner.message}</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {usbAutoBanner.device?.imei2 && usbAutoBanner.targetProductId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateCartImei(
+                          usbAutoBanner.targetProductId!,
+                          usbAutoBanner.device!.imei2
+                        );
+                        setUsbAutoBanner(null);
+                      }}
+                      className="px-2 py-1 text-[11px] font-semibold bg-white border border-emerald-300 rounded-md hover:bg-emerald-100"
+                    >
+                      Usar IMEI 2
+                    </button>
+                  )}
+                  {usbAutoBanner.kind === 'info' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCameraImeiTargetId(
+                          usbAutoBanner.targetProductId || '__auto__'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-white border border-amber-300 rounded-md hover:bg-amber-100"
+                    >
+                      <Camera className="w-3 h-3" />
+                      *#06#
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setUsbAutoBanner(null)}
+                    className="p-1 rounded hover:bg-black/5"
+                    aria-label="Cerrar aviso USB"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {cart.length === 0 ? (
               <div className="py-10 text-center text-slate-500">
                 <Receipt className="w-7 h-7 text-slate-300 mx-auto mb-2" />
@@ -1124,7 +1338,11 @@ export function PosSalesView({
             ) : (
               <form onSubmit={handleCheckout} className="space-y-4">
                 <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto pr-1">
-                  {cart.map((item) => (
+                  {cart.map((item) => {
+                    const showImeiField =
+                      item.product.imeiRequired ||
+                      item.product.category === 'Smartphones';
+                    return (
                     <div key={item.product.id} className="py-3 space-y-2">
                       <div className="flex items-start justify-between gap-2.5">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -1172,21 +1390,43 @@ export function PosSalesView({
                         </div>
                       </div>
 
-                      {item.product.imeiRequired && (
-                        <div>
+                      {showImeiField && (
+                        <div className="flex items-center gap-1.5">
                           <input
                             type="text"
-                            required
+                            required={item.product.imeiRequired}
                             maxLength={40}
                             value={item.imei}
                             onChange={(e) => updateCartImei(item.product.id, e.target.value)}
-                            placeholder="IMEI / Número de serie obligatorio para garantía"
-                            className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-700"
+                            placeholder={
+                              item.product.imeiRequired
+                                ? 'IMEI / Serie obligatorio para garantía'
+                                : 'IMEI opcional o detectado por USB'
+                            }
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-700"
                           />
+                          <button
+                            type="button"
+                            onClick={() => setUsbModalTargetId(item.product.id)}
+                            title="Detectar IMEI de teléfono conectado por cable USB"
+                            className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-md shrink-0"
+                          >
+                            <Usb className="w-3.5 h-3.5" />
+                            <span>USB</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCameraImeiTargetId(item.product.id)}
+                            title="Escanear código de barras IMEI (*#06#) en la pantalla del teléfono"
+                            className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md shrink-0"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       )}
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
 
                 <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-100">
@@ -1785,6 +2025,77 @@ export function PosSalesView({
               }
             : undefined
         }
+      />
+
+      <UsbPhoneImeiModal
+        isOpen={usbModalTargetId !== null}
+        onClose={() => setUsbModalTargetId(null)}
+        hasCartTarget={
+          Boolean(
+            usbModalTargetId &&
+              usbModalTargetId !== '__auto__' &&
+              cart.some((c) => c.product.id === usbModalTargetId)
+          ) || Boolean(pendingImeiCartItem)
+        }
+        targetProductName={
+          cart.find((c) => c.product.id === usbModalTargetId)?.product.name ||
+          pendingImeiCartItem?.product.name
+        }
+        catalogPhones={catalogPhoneProducts}
+        onApplyImeiToTarget={(imei, device) => {
+          const targetId =
+            usbModalTargetId &&
+            usbModalTargetId !== '__auto__' &&
+            cart.some((c) => c.product.id === usbModalTargetId)
+              ? usbModalTargetId
+              : pendingImeiCartItem?.product.id;
+          if (!targetId) return;
+          updateCartImei(targetId, imei);
+          const targetProd = cart.find((c) => c.product.id === targetId)?.product;
+          setUsbAutoBanner({
+            kind: 'ok',
+            message: `IMEI ${imei} asignado${device ? ` (${device.name})` : ''} a ${targetProd?.name || 'la venta'}.`,
+            device,
+            targetProductId: targetId,
+          });
+        }}
+        onAddProductWithImei={(product, imei, device) => {
+          addToCartWithImei(product, imei);
+          setUsbAutoBanner({
+            kind: 'ok',
+            message: `${product.name} agregado al carrito con IMEI ${imei}${device ? ` (${device.name})` : ''}.`,
+            device,
+            targetProductId: product.id,
+          });
+        }}
+        onOpenCameraImeiScan={() => {
+          setCameraImeiTargetId(
+            usbModalTargetId || pendingImeiCartItem?.product.id || '__auto__'
+          );
+        }}
+      />
+
+      <BarcodeCaptureModal
+        isOpen={cameraImeiTargetId !== null}
+        title="Escanear IMEI de la Pantalla (*#06#)"
+        subtitle="Marca *#06# en el teléfono encendido y apunta la cámara al código de barras del IMEI"
+        onDetected={(rawCode) => {
+          const imei = extractImeiToken(rawCode).slice(0, 40);
+          if (!imei) return;
+          const explicitTarget =
+            cameraImeiTargetId &&
+            cameraImeiTargetId !== '__auto__' &&
+            cart.some((c) => c.product.id === cameraImeiTargetId)
+              ? cameraImeiTargetId
+              : pendingImeiCartItem?.product.id;
+          if (explicitTarget) {
+            updateCartImei(explicitTarget, imei);
+          } else if (catalogPhoneProducts[0]) {
+            addToCartWithImei(catalogPhoneProducts[0], imei);
+          }
+          setCameraImeiTargetId(null);
+        }}
+        onClose={() => setCameraImeiTargetId(null)}
       />
     </motion.div>
   );

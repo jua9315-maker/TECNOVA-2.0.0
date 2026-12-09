@@ -312,6 +312,446 @@ function broadcastScanEvent(eventPayload) {
   }
 }
 
+function execFileAsync(command, args, timeoutMs = 3500) {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      args,
+      { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 512 },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+        });
+      }
+    );
+  });
+}
+
+function isValidImei15(value) {
+  if (!/^\d{15}$/.test(value)) return false;
+  if (/^0{15}$/.test(value)) return false;
+  let sum = 0;
+  for (let i = 0; i < 14; i += 1) {
+    let digit = Number(value[i]);
+    if (i % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+  }
+  const check = (10 - (sum % 10)) % 10;
+  return check === Number(value[14]);
+}
+
+function extractImeisFromText(rawText) {
+  const matches = String(rawText || '').match(/\d{15}/g) || [];
+  const valid = [];
+  const seen = new Set();
+  for (const token of matches) {
+    if (!seen.has(token) && isValidImei15(token)) {
+      seen.add(token);
+      valid.push(token);
+    }
+  }
+  return valid;
+}
+
+function decodeAdbParcelString(rawText) {
+  const text = String(rawText || '');
+  const lines = text.split(/\r?\n/);
+  let decoded = '';
+  for (const line of lines) {
+    const colonIdx = line.indexOf(':');
+    if (colonIdx < 0) continue;
+    const afterColon = line.slice(colonIdx + 1);
+    const quoteIdx = afterColon.indexOf("'");
+    const hexPart = quoteIdx >= 0 ? afterColon.slice(0, quoteIdx) : afterColon;
+    const words = hexPart.trim().match(/\b[0-9a-fA-F]{8}\b/g);
+    if (!words) continue;
+    for (const word of words) {
+      const val = parseInt(word, 16);
+      const c1 = val & 0xffff;
+      const c2 = (val >>> 16) & 0xffff;
+      if (c1 >= 0x20 && c1 <= 0x7e) decoded += String.fromCharCode(c1);
+      if (c2 >= 0x20 && c2 <= 0x7e) decoded += String.fromCharCode(c2);
+    }
+  }
+  const direct = extractImeisFromText(decoded);
+  if (direct.length > 0) return direct[0];
+  const quoted = text.replace(/[^0-9]/g, '');
+  const fallback = extractImeisFromText(quoted);
+  return fallback[0] || '';
+}
+
+async function resolveExecutable(binaryNames, extraPaths) {
+  for (const candidate of extraPaths) {
+    if (candidate && fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  const lookupCmd = process.platform === 'win32' ? 'where' : 'which';
+  for (const bin of binaryNames) {
+    const res = await execFileAsync(lookupCmd, [bin], 1500);
+    if (res.ok) {
+      const firstLine = res.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean);
+      if (firstLine && fs.existsSync(firstLine)) {
+        return firstLine;
+      }
+    }
+  }
+  return null;
+}
+
+function getAdbSearchPaths() {
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const userProfile = process.env.USERPROFILE || '';
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const resources = process.resourcesPath || '';
+  return [
+    resources ? path.join(resources, 'tools', 'adb.exe') : '',
+    path.join(__dirname, 'tools', 'adb.exe'),
+    localAppData ? path.join(localAppData, 'Android', 'Sdk', 'platform-tools', 'adb.exe') : '',
+    userProfile ? path.join(userProfile, 'platform-tools', 'adb.exe') : '',
+    userProfile ? path.join(userProfile, 'scoop', 'shims', 'adb.exe') : '',
+    localAppData ? path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'adb.exe') : '',
+    path.join(programFiles, 'Android', 'platform-tools', 'adb.exe'),
+    'C:\\platform-tools\\adb.exe',
+    'C:\\adb\\adb.exe',
+  ];
+}
+
+function getIosToolSearchPaths(exeName) {
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const userProfile = process.env.USERPROFILE || '';
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const resources = process.resourcesPath || '';
+  return [
+    resources ? path.join(resources, 'tools', exeName) : '',
+    path.join(__dirname, 'tools', exeName),
+    userProfile ? path.join(userProfile, 'scoop', 'shims', exeName) : '',
+    localAppData ? path.join(localAppData, 'Microsoft', 'WinGet', 'Links', exeName) : '',
+    path.join(programFiles, 'libimobiledevice', exeName),
+    path.join(programFilesX86, 'libimobiledevice', exeName),
+    'C:\\libimobiledevice\\' + exeName,
+  ];
+}
+
+async function detectAndroidViaAdb(adbPath) {
+  if (!adbPath) return [];
+  const listRes = await execFileAsync(adbPath, ['devices', '-l'], 3000);
+  if (!listRes.ok && !listRes.stdout) return [];
+  const lines = listRes.stdout.split(/\r?\n/).slice(1);
+  const devices = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('*')) continue;
+    const parts = line.split(/\s+/);
+    const serial = parts[0];
+    const state = parts[1];
+    if (!serial || !state) continue;
+
+    const modelMatch = line.match(/model:([^\s]+)/);
+    const rawModel = modelMatch ? modelMatch[1].replace(/_/g, ' ') : '';
+
+    if (state !== 'device') {
+      devices.push({
+        id: `adb:${serial}`,
+        platform: 'android',
+        source: 'adb',
+        name: rawModel || `Android (${serial})`,
+        manufacturer: '',
+        model: rawModel,
+        serial,
+        imei: '',
+        imei2: '',
+        status: state === 'unauthorized' ? 'unauthorized' : 'offline',
+        statusMessage:
+          state === 'unauthorized'
+            ? 'Desbloquea el teléfono y acepta "Permitir depuración USB" en la pantalla.'
+            : 'Teléfono Android detectado pero sin respuesta aún por ADB.',
+      });
+      continue;
+    }
+
+    const [mfgRes, modelRes, marketRes, slot1Res, slot2Res, slot2AltRes, dumpRes] =
+      await Promise.all([
+        execFileAsync(adbPath, ['-s', serial, 'shell', 'getprop', 'ro.product.manufacturer'], 2500),
+        execFileAsync(adbPath, ['-s', serial, 'shell', 'getprop', 'ro.product.model'], 2500),
+        execFileAsync(adbPath, ['-s', serial, 'shell', 'getprop', 'ro.product.marketname'], 2500),
+        execFileAsync(adbPath, ['-s', serial, 'shell', 'service', 'call', 'iphonesubinfo', '1'], 2500),
+        execFileAsync(adbPath, ['-s', serial, 'shell', 'service', 'call', 'iphonesubinfo', '3', 'i32', '1'], 2500),
+        execFileAsync(adbPath, ['-s', serial, 'shell', 'service', 'call', 'iphonesubinfo', '4', 'i32', '1'], 2500),
+        execFileAsync(adbPath, ['-s', serial, 'shell', 'dumpsys', 'iphonesubinfo'], 2500),
+      ]);
+
+    const manufacturer = mfgRes.stdout.trim();
+    const model = marketRes.stdout.trim() || modelRes.stdout.trim() || rawModel;
+    const displayName = [manufacturer, model].filter(Boolean).join(' ').trim() || `Android (${serial})`;
+
+    const imeiCandidates = [];
+    const pushCandidate = (candidate) => {
+      if (candidate && isValidImei15(candidate) && !imeiCandidates.includes(candidate)) {
+        imeiCandidates.push(candidate);
+      }
+    };
+
+    pushCandidate(decodeAdbParcelString(slot1Res.stdout));
+    pushCandidate(decodeAdbParcelString(slot2Res.stdout));
+    pushCandidate(decodeAdbParcelString(slot2AltRes.stdout));
+    for (const found of extractImeisFromText(dumpRes.stdout)) {
+      pushCandidate(found);
+    }
+
+    const imei = imeiCandidates[0] || '';
+    const imei2 = imeiCandidates[1] || '';
+
+    devices.push({
+      id: `adb:${serial}`,
+      platform: 'android',
+      source: 'adb',
+      name: displayName,
+      manufacturer,
+      model,
+      serial,
+      imei,
+      imei2,
+      status: imei ? 'ready' : 'no_imei',
+      statusMessage: imei
+        ? `IMEI leído por USB (${displayName}).`
+        : 'Android conectado por ADB, pero el fabricante ocultó el IMEI por este puerto. Usa *#06# con cámara.',
+    });
+  }
+
+  return devices;
+}
+
+async function detectIosViaLibimobiledevice(ideviceIdPath, ideviceInfoPath) {
+  if (!ideviceIdPath || !ideviceInfoPath) return [];
+  const idRes = await execFileAsync(ideviceIdPath, ['-l'], 2500);
+  if (!idRes.ok && !idRes.stdout) return [];
+  const udids = Array.from(
+    new Set(
+      idRes.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+    )
+  );
+  const devices = [];
+
+  for (const udid of udids) {
+    const infoRes = await execFileAsync(ideviceInfoPath, ['-u', udid], 3000);
+    const out = infoRes.stdout || '';
+    const errOut = infoRes.stderr || '';
+    if (!infoRes.ok && /trust|pair|lockdownd/i.test(errOut)) {
+      devices.push({
+        id: `ios:${udid}`,
+        platform: 'ios',
+        source: 'ideviceinfo',
+        name: 'iPhone / iPad conectado',
+        manufacturer: 'Apple',
+        model: '',
+        serial: udid,
+        imei: '',
+        imei2: '',
+        status: 'unauthorized',
+        statusMessage: 'Desbloquea el iPhone y toca "Confiar en esta computadora".',
+      });
+      continue;
+    }
+
+    const readKey = (key) => {
+      const m = out.match(new RegExp(`^${key}:\\s*(.+)$`, 'm'));
+      return m ? m[1].trim() : '';
+    };
+
+    const deviceName = readKey('DeviceName') || 'iPhone';
+    const productType = readKey('ProductType');
+    const serial = readKey('SerialNumber') || udid;
+    const imei = extractImeisFromText(readKey('InternationalMobileEquipmentIdentity'))[0] || '';
+    const imei2 = extractImeisFromText(readKey('InternationalMobileEquipmentIdentity2'))[0] || '';
+
+    devices.push({
+      id: `ios:${udid}`,
+      platform: 'ios',
+      source: 'ideviceinfo',
+      name: productType ? `${deviceName} (${productType})` : deviceName,
+      manufacturer: 'Apple',
+      model: productType,
+      serial,
+      imei,
+      imei2,
+      status: imei ? 'ready' : 'no_imei',
+      statusMessage: imei
+        ? `IMEI leído desde iPhone (${deviceName}).`
+        : 'iPhone conectado sin IMEI reportado (posiblemente iPad Wi-Fi).',
+    });
+  }
+
+  return devices;
+}
+
+async function detectWindowsUsbPhonesAndModems() {
+  if (process.platform !== 'win32') return [];
+  const psScript = `
+$ErrorActionPreference = 'SilentlyContinue'
+$pnp = @()
+Get-CimInstance Win32_PnPEntity -Filter "Present = TRUE" | Where-Object {
+  $_.PNPClass -in @('WPD','AndroidUsbDeviceClass','USBDevice','Modem') -or
+  $_.Name -match 'Apple Mobile Device|iPhone|Android|ADB|SAMSUNG Mobile|Xiaomi|Redmi|POCO|Motorola|Huawei|HONOR|OPPO|Realme|OnePlus|MTP'
+} | ForEach-Object {
+  if ($_.Name -and $_.Name -notmatch 'Root Hub|Host Controller|Audio|Composite Device') {
+    $pnp += [pscustomobject]@{
+      Name = [string]$_.Name
+      Manufacturer = [string]$_.Manufacturer
+      Class = [string]$_.PNPClass
+      DeviceId = [string]$_.PNPDeviceID
+    }
+  }
+}
+
+$modems = @()
+Get-CimInstance Win32_SerialPort | Where-Object {
+  $_.Name -match 'Modem|Samsung|Motorola|Qualcomm|Android|Mobile|MediaTek|Huawei|Xiaomi|USB Serial'
+} | Select-Object -First 4 | ForEach-Object {
+  $portName = [string]$_.DeviceID
+  $imeiOut = ''
+  if ($portName) {
+    try {
+      $sp = New-Object System.IO.Ports.SerialPort($portName, 115200, 'None', 8, 'One')
+      $sp.ReadTimeout = 450
+      $sp.WriteTimeout = 450
+      $sp.Open()
+      $sp.DiscardInBuffer()
+      $sp.Write("AT+CGSN\`r\`n")
+      Start-Sleep -Milliseconds 180
+      $imeiOut = $sp.ReadExisting()
+      $sp.Close()
+    } catch {
+      if ($sp -and $sp.IsOpen) { $sp.Close() }
+    }
+  }
+  $modems += [pscustomobject]@{
+    Port = $portName
+    Name = [string]$_.Name
+    DeviceId = [string]$_.PNPDeviceID
+    Raw = [string]$imeiOut
+  }
+}
+
+[pscustomobject]@{ pnp = $pnp; modems = $modems } | ConvertTo-Json -Depth 4 -Compress
+`;
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  const res = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+    4200
+  );
+  if (!res.ok || !res.stdout.trim()) return [];
+  let parsed = null;
+  try {
+    parsed = JSON.parse(res.stdout.trim());
+  } catch {
+    return [];
+  }
+
+  const devices = [];
+  const modems = Array.isArray(parsed?.modems) ? parsed.modems : [];
+  for (const m of modems) {
+    const imeis = extractImeisFromText(m.Raw);
+    if (imeis.length > 0) {
+      devices.push({
+        id: `modem:${m.Port || m.DeviceId}`,
+        platform: 'usb',
+        source: 'modem',
+        name: m.Name || `Módem USB (${m.Port})`,
+        manufacturer: '',
+        model: m.Name || '',
+        serial: m.Port || '',
+        imei: imeis[0],
+        imei2: imeis[1] || '',
+        status: 'ready',
+        statusMessage: `IMEI leído desde puerto USB (${m.Port}).`,
+      });
+    }
+  }
+
+  const pnpList = Array.isArray(parsed?.pnp) ? parsed.pnp : [];
+  const seenNames = new Set();
+  for (const item of pnpList) {
+    const name = String(item.Name || '').trim();
+    if (!name || seenNames.has(name.toLowerCase())) continue;
+    seenNames.add(name.toLowerCase());
+    const isApple = /apple|iphone|ipad/i.test(name) || /apple/i.test(String(item.Manufacturer || ''));
+    devices.push({
+      id: `pnp:${item.DeviceId || name}`,
+      platform: isApple ? 'ios' : 'android',
+      source: 'pnp',
+      name,
+      manufacturer: String(item.Manufacturer || '').trim(),
+      model: name,
+      serial: String(item.DeviceId || '').split('\\').pop() || '',
+      imei: '',
+      imei2: '',
+      status: isApple ? 'needs_ios_tool' : 'needs_adb',
+      statusMessage: isApple
+        ? 'iPhone conectado por USB. Para leer el IMEI automáticamente por cable instala libimobiledevice (o marca *#06# para escanearlo con cámara).'
+        : 'Teléfono conectado por USB (modo archivos). Para leer el IMEI por cable activa Depuración USB (con ADB), o marca *#06# en el teléfono y escanéalo con cámara.',
+    });
+  }
+
+  return devices;
+}
+
+async function detectConnectedUsbPhones() {
+  const [adbPath, ideviceIdPath, ideviceInfoPath] = await Promise.all([
+    resolveExecutable(['adb.exe', 'adb'], getAdbSearchPaths()),
+    resolveExecutable(['idevice_id.exe', 'idevice_id'], getIosToolSearchPaths('idevice_id.exe')),
+    resolveExecutable(['ideviceinfo.exe', 'ideviceinfo'], getIosToolSearchPaths('ideviceinfo.exe')),
+  ]);
+
+  const [androidDevices, iosDevices, windowsDevices] = await Promise.all([
+    detectAndroidViaAdb(adbPath),
+    detectIosViaLibimobiledevice(ideviceIdPath, ideviceInfoPath),
+    detectWindowsUsbPhonesAndModems(),
+  ]);
+
+  const merged = [...androidDevices, ...iosDevices];
+  const hasAdbReady = androidDevices.length > 0;
+  const hasIosReady = iosDevices.length > 0;
+
+  for (const winDev of windowsDevices) {
+    if (winDev.source === 'modem' && winDev.imei) {
+      if (!merged.some((d) => d.imei === winDev.imei)) {
+        merged.push(winDev);
+      }
+      continue;
+    }
+    if (winDev.platform === 'android' && hasAdbReady) continue;
+    if (winDev.platform === 'ios' && hasIosReady) continue;
+    merged.push(winDev);
+  }
+
+  return {
+    ok: true,
+    supported: true,
+    platform: process.platform,
+    tools: {
+      adb: Boolean(adbPath),
+      ideviceinfo: Boolean(ideviceIdPath && ideviceInfoPath),
+    },
+    devices: merged,
+    scannedAt: Date.now(),
+  };
+}
+
 function resolveAssetPath(requestUrl) {
   const cleanUrl = (requestUrl || '/').split('?')[0].split('#')[0];
   let decoded = '/';
@@ -503,6 +943,16 @@ function createLanRequestHandler() {
           totalScans: totalLanScans,
           clients: sseClients.size,
         });
+        return;
+      }
+
+      if (pathname === '/api/usb-phone/detect' && req.method === 'GET') {
+        if (!isAllowedLocalOrigin()) {
+          sendJson(res, 403, { ok: false, error: 'Acceso local requerido' });
+          return;
+        }
+        const report = await detectConnectedUsbPhones();
+        sendJson(res, 200, report);
         return;
       }
 
