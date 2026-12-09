@@ -118,7 +118,7 @@ export function MobileCompanionScanner({
     try {
       const fromUrl = new URLSearchParams(window.location.search).get('pin');
       const hasPin = Boolean(fromUrl || readSavedMobileLink()?.pin);
-      return hasPin && window.isSecureContext;
+      return hasPin;
     } catch {
       return false;
     }
@@ -348,7 +348,7 @@ export function MobileCompanionScanner({
       if (!window.isSecureContext) {
         setLiveCameraActive(false);
         setLiveCameraError(
-          'Estás conectado por HTTP directo (sin certificado): usa el botón blanco "Escanear Código con Cámara del Teléfono" arriba para leer códigos, o usa el modo HTTPS si prefieres video continuo.'
+          'La cámara continua está bloqueada por el navegador porque esta conexión usa HTTP. Instala el certificado y abre la opción HTTPS, usa cable USB, o pulsa "Escanear Código con Cámara" para leer una fotografía.'
         );
         return;
       }
@@ -389,11 +389,19 @@ export function MobileCompanionScanner({
             // ignore
           }
         }
-      } catch {
+      } catch (error) {
         if (!cancelled) {
           setLiveCameraActive(false);
+          const detail =
+            error instanceof DOMException
+              ? error.name === 'NotAllowedError'
+                ? 'Permiso denegado por el navegador.'
+                : error.name === 'NotFoundError'
+                  ? 'No se encontró una cámara disponible.'
+                  : error.message
+              : 'El navegador rechazó el acceso a la cámara.';
           setLiveCameraError(
-            'Este navegador no permite cámara continua en esta conexión local. Prueba abrir el enlace en Chrome o Safari y permitir el acceso a la cámara; si sigue bloqueado, usa el escaneo con foto.'
+            `${detail} Permite el acceso a la cámara en los ajustes del navegador y abre la aplicación por HTTPS o cable USB.`
           );
         }
       }
@@ -791,9 +799,25 @@ export function MobileCompanionScanner({
           )}
 
           {liveCameraError && (
-            <p className="text-xs text-amber-300 bg-amber-950/50 border border-amber-800/60 rounded-lg p-2.5">
-              {liveCameraError}
-            </p>
+            <div className="space-y-2">
+              <p className="text-xs text-amber-300 bg-amber-950/50 border border-amber-800/60 rounded-lg p-2.5">
+                {liveCameraError}
+              </p>
+              {!preview && !window.isSecureContext && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const params = new URLSearchParams(window.location.search);
+                    params.set('mobile-scanner', '1');
+                    params.set('transport', 'wifi');
+                    window.location.href = `https://${window.location.hostname}:41733/?${params.toString()}`;
+                  }}
+                  className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
+                >
+                  Abrir modo seguro HTTPS para usar la cámara
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -922,7 +946,7 @@ export function MobileCompanionScanner({
                   Pulsa <strong className="text-white">Instalar aplicación</strong> o <strong className="text-white">Agregar a pantalla principal</strong>.
                 </li>
                 <li>
-                  Si usas Wi-Fi en PC, abre primero el QR en modo <strong className="text-white">Video Continuo (HTTPS)</strong> o por cable USB para que Android compile el APK instalable del escáner.
+                  Para Wi-Fi abre primero el modo <strong className="text-white">Video Continuo (HTTPS)</strong> y acepta el certificado de TECNOVA. Para USB abre el enlace localhost generado por la PC.
                 </li>
               </ol>
             )}

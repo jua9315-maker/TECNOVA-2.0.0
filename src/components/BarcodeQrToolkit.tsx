@@ -966,7 +966,7 @@ export function PhoneConnectionPanel({
                     Para descargar e instalar solo la app{' '}
                     <strong className="font-semibold">Escáner POS</strong> en tu teléfono Android, abre el QR en modo{' '}
                     <strong className="font-semibold">Video Continuo (HTTPS)</strong> o por cable USB y pulsa{' '}
-                    <strong className="font-semibold">Instalar App</strong> en la pantalla del teléfono.
+                    <strong className="font-semibold">Instalar App</strong> para agregarla como aplicación PWA; no se descarga un APK tradicional.
                   </p>
                 </div>
               </div>

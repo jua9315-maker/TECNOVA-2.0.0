@@ -8,6 +8,7 @@
   "display": "standalone",
   "start_url": "/?mobile-scanner=1&mode=pos",
   "scope": "/",
+  "prefer_related_applications": false,
   "icons": [
     {
       "src": "/pwa-192x192.png",
