@@ -9,6 +9,7 @@ import {
   Send,
   ShoppingCart,
   Smartphone,
+  Usb,
   Video,
   Wifi,
   WifiOff,
@@ -48,6 +49,19 @@ export function MobileCompanionScanner({
       return m === 'inventory' ? 'inventory' : 'pos';
     } catch {
       return 'pos';
+    }
+  });
+  const [isUsbTransport] = useState<boolean>(() => {
+    if (preview) return false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return (
+        params.get('transport') === 'usb' ||
+        window.location.hostname === '127.0.0.1' ||
+        window.location.hostname === 'localhost'
+      );
+    } catch {
+      return false;
     }
   });
   const [connected, setConnected] = useState<boolean>(preview);
@@ -92,7 +106,7 @@ export function MobileCompanionScanner({
     if (preview) return true;
     if (!currentPin.trim()) {
       setConnected(false);
-      setStatusMessage('Escanea el QR de conexión que aparece en TECNOVA PC.');
+      setStatusMessage('Escanea el QR o abre el enlace enviado desde TECNOVA PC.');
       return false;
     }
     try {
@@ -101,18 +115,26 @@ export function MobileCompanionScanner({
       );
       if (!res.ok) {
         setConnected(false);
-        setStatusMessage('PIN incorrecto o sesión expirada. Vuelve a escanear el QR de tu PC.');
+        setStatusMessage('PIN incorrecto o sesión expirada. Vuelve a enlazar desde TECNOVA PC.');
         return false;
       }
       setConnected(true);
-      setStatusMessage('Conectado a TECNOVA PC por Wi-Fi local');
+      setStatusMessage(
+        isUsbTransport
+          ? 'Conectado a TECNOVA PC por cable USB'
+          : 'Conectado a TECNOVA PC por Wi-Fi local'
+      );
       return true;
     } catch {
       setConnected(false);
-      setStatusMessage('Sin conexión con la PC. Verifica que ambos estén en el mismo Wi-Fi.');
+      setStatusMessage(
+        isUsbTransport
+          ? 'Sin conexión con la PC por USB. Verifica que el cable y TECNOVA sigan activos.'
+          : 'Sin conexión con la PC. Verifica que ambos estén en el mismo Wi-Fi o cable USB.'
+      );
       return false;
     }
-  }, [preview]);
+  }, [preview, isUsbTransport]);
 
   useEffect(() => {
     if (preview) return;
@@ -372,11 +394,21 @@ export function MobileCompanionScanner({
           {preview ? (
             <Smartphone className="w-3.5 h-3.5" />
           ) : connected ? (
-            <Wifi className="w-3.5 h-3.5" />
+            isUsbTransport ? (
+              <Usb className="w-3.5 h-3.5" />
+            ) : (
+              <Wifi className="w-3.5 h-3.5" />
+            )
           ) : (
             <WifiOff className="w-3.5 h-3.5" />
           )}
-          {preview ? 'Vista previa' : connected ? 'En línea' : 'Sin enlace'}
+          {preview
+            ? 'Vista previa'
+            : connected
+              ? isUsbTransport
+                ? 'USB en línea'
+                : 'En línea'
+              : 'Sin enlace'}
         </span>
       </header>
 

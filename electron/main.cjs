@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const selfsigned = require('selfsigned');
 
 const APP_PORT = 41731;
@@ -51,6 +51,7 @@ let caFingerprint = null;
 let serverCertificate = null;
 let serverCertificateIps = [];
 let updatePromptOpen = false;
+let activeAdbPath = null;
 
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
@@ -126,7 +127,24 @@ function isPrivate172(addr) {
   return parts[0] === '172' && second >= 16 && second <= 31;
 }
 
+function isUsbTetherAdapter(name, addr) {
+  if (
+    /\b(rndis|remote ndis|usb.*ethernet|usb.*network|apple mobile device|android.*tether|tethering|usblan)\b/i.test(
+      name
+    )
+  ) {
+    return true;
+  }
+  if (addr.startsWith('192.168.42.') || addr.startsWith('172.20.10.')) {
+    return true;
+  }
+  return false;
+}
+
 function isVirtualOrVpnAdapter(name, addr) {
+  if (isUsbTetherAdapter(name, addr)) {
+    return false;
+  }
   if (
     /virtual|vmware|vbox|virtualbox|hyper-v|vethernet|docker|wsl|tailscale|zerotier|hamachi|radmin|wireguard|nordlynx|proton|openvpn|\btun\b|\btap\b|wintun|npcap|bluetooth|loopback|local area connection\*/i.test(
       name
@@ -159,6 +177,7 @@ function getLanInterfaceList() {
       const addr = item.address;
       if (!addr || addr.startsWith('169.254.') || addr === '0.0.0.0') continue;
 
+      const usb = isUsbTetherAdapter(name, addr);
       const virtual = isVirtualOrVpnAdapter(name, addr);
       let score = 10;
       if (addr.startsWith('192.168.')) score = 100;
@@ -166,11 +185,12 @@ function getLanInterfaceList() {
       else if (isPrivate172(addr)) score = 70;
 
       if (/wi-?fi|wlan|wireless|inal[aá]mbric/i.test(name)) score += 30;
+      else if (usb) score += 22;
       else if (/ethernet|lan|red/i.test(name)) score += 20;
 
       if (virtual) score -= 120;
 
-      candidates.push({ ip: addr, name, virtual, score });
+      candidates.push({ ip: addr, name, virtual, usb, score });
     }
   }
 
@@ -183,6 +203,7 @@ function getLanInterfaceList() {
       ip: candidate.ip,
       name: candidate.name,
       virtual: candidate.virtual,
+      usb: candidate.usb,
       recommended: !candidate.virtual && unique.every((item) => item.virtual),
     });
   }
@@ -407,6 +428,10 @@ async function resolveExecutable(binaryNames, extraPaths) {
   return null;
 }
 
+function getUserToolsDir() {
+  return path.join(app.getPath('userData'), 'tools');
+}
+
 function getAdbSearchPaths() {
   const localAppData = process.env.LOCALAPPDATA || '';
   const userProfile = process.env.USERPROFILE || '';
@@ -414,6 +439,8 @@ function getAdbSearchPaths() {
   const resources = process.resourcesPath || '';
   return [
     resources ? path.join(resources, 'tools', 'adb.exe') : '',
+    path.join(getUserToolsDir(), 'adb.exe'),
+    path.join(__dirname, '..', 'electron-tools', 'adb.exe'),
     path.join(__dirname, 'tools', 'adb.exe'),
     localAppData ? path.join(localAppData, 'Android', 'Sdk', 'platform-tools', 'adb.exe') : '',
     userProfile ? path.join(userProfile, 'platform-tools', 'adb.exe') : '',
@@ -423,6 +450,54 @@ function getAdbSearchPaths() {
     'C:\\platform-tools\\adb.exe',
     'C:\\adb\\adb.exe',
   ];
+}
+
+async function installOfficialWindowsAdb() {
+  if (process.platform !== 'win32') {
+    return {
+      ok: false,
+      error: 'La descarga automática de adb.exe aplica únicamente en Windows.',
+    };
+  }
+  const targetDir = getUserToolsDir();
+  await fs.promises.mkdir(targetDir, { recursive: true });
+  const psScript = `
+$ErrorActionPreference = 'Stop'
+$zipPath = Join-Path $env:TEMP ('tecnova-pt-' + [guid]::NewGuid().ToString('N') + '.zip')
+$extractDir = Join-Path $env:TEMP ('tecnova-pt-' + [guid]::NewGuid().ToString('N'))
+$targetDir = '${targetDir.replace(/'/g, "''")}'
+try {
+  Invoke-WebRequest -Uri 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip' -OutFile $zipPath -UseBasicParsing
+  Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+  New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+  Copy-Item (Join-Path $extractDir 'platform-tools\\adb.exe') (Join-Path $targetDir 'adb.exe') -Force
+  Copy-Item (Join-Path $extractDir 'platform-tools\\AdbWinApi.dll') (Join-Path $targetDir 'AdbWinApi.dll') -Force
+  Copy-Item (Join-Path $extractDir 'platform-tools\\AdbWinUsbApi.dll') (Join-Path $targetDir 'AdbWinUsbApi.dll') -Force
+} finally {
+  Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+  Remove-Item $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+`;
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  const res = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+    90000
+  );
+  const installedAdb = path.join(targetDir, 'adb.exe');
+  if (!res.ok || !fs.existsSync(installedAdb)) {
+    return {
+      ok: false,
+      error:
+        'No se pudo descargar Android Platform-Tools. Verifica tu conexión a internet.',
+    };
+  }
+  activeAdbPath = installedAdb;
+  return {
+    ok: true,
+    path: installedAdb,
+    message: 'Android ADB oficial instalado correctamente en TECNOVA.',
+  };
 }
 
 function getIosToolSearchPaths(exeName) {
@@ -444,6 +519,7 @@ function getIosToolSearchPaths(exeName) {
 
 async function detectAndroidViaAdb(adbPath) {
   if (!adbPath) return [];
+  activeAdbPath = adbPath;
   const listRes = await execFileAsync(adbPath, ['devices', '-l'], 3000);
   if (!listRes.ok && !listRes.stdout) return [];
   const lines = listRes.stdout.split(/\r?\n/).slice(1);
@@ -752,6 +828,150 @@ async function detectConnectedUsbPhones() {
   };
 }
 
+async function startUsbPhoneScanner({ serial = '', mode = 'pos' } = {}) {
+  const adbPath = await resolveExecutable(['adb.exe', 'adb'], getAdbSearchPaths());
+  if (!adbPath) {
+    return {
+      ok: false,
+      needsAdbInstall: true,
+      error:
+        'Falta instalar Android ADB oficial en TECNOVA para usar el escáner por cable USB.',
+    };
+  }
+  activeAdbPath = adbPath;
+
+  const listRes = await execFileAsync(adbPath, ['devices', '-l'], 3000);
+  if (!listRes.ok && !listRes.stdout) {
+    return {
+      ok: false,
+      noDevice: true,
+      error: 'No se pudo consultar dispositivos ADB por cable USB.',
+    };
+  }
+
+  const parsedDevices = [];
+  for (const rawLine of listRes.stdout.split(/\r?\n/).slice(1)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('*')) continue;
+    const parts = line.split(/\s+/);
+    const devSerial = parts[0];
+    const state = parts[1];
+    if (!devSerial || !state) continue;
+    const modelMatch = line.match(/model:([^\s]+)/);
+    const rawModel = modelMatch ? modelMatch[1].replace(/_/g, ' ') : '';
+    parsedDevices.push({ serial: devSerial, state, rawModel });
+  }
+
+  if (parsedDevices.length === 0) {
+    return {
+      ok: false,
+      noDevice: true,
+      error:
+        'No se detectó ningún Android por USB. Conecta el cable y activa Depuración USB en el teléfono.',
+    };
+  }
+
+  const cleanRequestedSerial = String(serial || '').trim();
+  const target = cleanRequestedSerial
+    ? parsedDevices.find((d) => d.serial === cleanRequestedSerial) || parsedDevices[0]
+    : parsedDevices.find((d) => d.state === 'device') || parsedDevices[0];
+
+  if (target.state === 'unauthorized') {
+    return {
+      ok: false,
+      unauthorized: true,
+      serial: target.serial,
+      error:
+        'Desbloquea el teléfono y toca "Permitir depuración USB" en su pantalla.',
+    };
+  }
+
+  if (target.state !== 'device') {
+    return {
+      ok: false,
+      serial: target.serial,
+      error:
+        'El teléfono está conectado pero ADB aún no responde. Desconecta y vuelve a conectar el cable USB.',
+    };
+  }
+
+  const httpPort = Number(activeLanPort || LAN_BRIDGE_PORT);
+  const httpsPort = Number(activeLanHttpsPort || LAN_HTTPS_PORT);
+
+  const [revHttp] = await Promise.all([
+    execFileAsync(
+      adbPath,
+      ['-s', target.serial, 'reverse', `tcp:${httpPort}`, `tcp:${httpPort}`],
+      3500
+    ),
+    execFileAsync(
+      adbPath,
+      ['-s', target.serial, 'reverse', `tcp:${httpsPort}`, `tcp:${httpsPort}`],
+      2500
+    ),
+  ]);
+
+  if (!revHttp.ok) {
+    return {
+      ok: false,
+      serial: target.serial,
+      error:
+        'No se pudo crear el túnel USB (adb reverse). Revisa el cable o acepta la depuración USB en el teléfono.',
+    };
+  }
+
+  const [mfgRes, modelRes, marketRes] = await Promise.all([
+    execFileAsync(
+      adbPath,
+      ['-s', target.serial, 'shell', 'getprop', 'ro.product.manufacturer'],
+      2000
+    ),
+    execFileAsync(
+      adbPath,
+      ['-s', target.serial, 'shell', 'getprop', 'ro.product.model'],
+      2000
+    ),
+    execFileAsync(
+      adbPath,
+      ['-s', target.serial, 'shell', 'getprop', 'ro.product.marketname'],
+      2000
+    ),
+  ]);
+
+  const manufacturer = mfgRes.stdout.trim();
+  const model = marketRes.stdout.trim() || modelRes.stdout.trim() || target.rawModel;
+  const deviceName =
+    [manufacturer, model].filter(Boolean).join(' ').trim() || `Android (${target.serial})`;
+
+  const safeMode = mode === 'inventory' ? 'inventory' : 'pos';
+  const usbUrl = `http://127.0.0.1:${httpPort}/?mobile-scanner=1&pin=${SESSION_PIN}&mode=${safeMode}&transport=usb`;
+
+  const openRes = await execFileAsync(
+    adbPath,
+    [
+      '-s',
+      target.serial,
+      'shell',
+      'am',
+      'start',
+      '-a',
+      'android.intent.action.VIEW',
+      '-d',
+      usbUrl,
+    ],
+    4000
+  );
+
+  return {
+    ok: true,
+    serial: target.serial,
+    deviceName,
+    httpPort,
+    url: usbUrl,
+    openedOnPhone: openRes.ok,
+  };
+}
+
 function resolveAssetPath(requestUrl) {
   const cleanUrl = (requestUrl || '/').split('?')[0].split('#')[0];
   let decoded = '/';
@@ -913,8 +1133,11 @@ function createLanRequestHandler() {
           sendJson(res, 403, { ok: false, error: 'Acceso local requerido' });
           return;
         }
-        const interfaces = getLanInterfaceList();
-        const ips = await refreshServerCertificateForLanIps();
+        const [interfaces, ips, adbPath] = await Promise.all([
+          Promise.resolve(getLanInterfaceList()),
+          refreshServerCertificateForLanIps(),
+          resolveExecutable(['adb.exe', 'adb'], getAdbSearchPaths()),
+        ]);
         const port = activeLanPort || LAN_BRIDGE_PORT;
         const httpsPort = activeLanHttpsPort || LAN_HTTPS_PORT;
         const httpUrls = ips.map(
@@ -926,6 +1149,7 @@ function createLanRequestHandler() {
         const caUrls = ips.map(
           (ip) => `http://${ip}:${port}/api/lan-scanner/ca.cer`
         );
+        const usbUrl = `http://127.0.0.1:${port}/?mobile-scanner=1&pin=${SESSION_PIN}&mode=pos&transport=usb`;
         const phoneConnected = Date.now() - lastPhonePingAt < 25000;
         sendJson(res, 200, {
           ok: true,
@@ -939,6 +1163,8 @@ function createLanRequestHandler() {
           urls,
           caUrls,
           caFingerprint,
+          usbToolsReady: Boolean(adbPath),
+          usbUrl,
           phoneConnected,
           totalScans: totalLanScans,
           clients: sseClients.size,
@@ -953,6 +1179,58 @@ function createLanRequestHandler() {
         }
         const report = await detectConnectedUsbPhones();
         sendJson(res, 200, report);
+        return;
+      }
+
+      if (pathname === '/api/usb-phone/install-adb' && req.method === 'POST') {
+        if (!isAllowedLocalOrigin()) {
+          sendJson(res, 403, { ok: false, error: 'Acceso local requerido' });
+          return;
+        }
+        const result = await installOfficialWindowsAdb();
+        sendJson(res, result.ok ? 200 : 500, result);
+        return;
+      }
+
+      if (pathname === '/api/usb-phone/start-scanner' && req.method === 'POST') {
+        if (!isAllowedLocalOrigin()) {
+          sendJson(res, 403, { ok: false, error: 'Acceso local requerido' });
+          return;
+        }
+        let rawBody = '';
+        let aborted = false;
+        req.on('data', (chunk) => {
+          rawBody += chunk;
+          if (rawBody.length > 4096) {
+            aborted = true;
+            sendJson(res, 413, { ok: false, error: 'Solicitud demasiado grande' });
+            req.destroy();
+          }
+        });
+        req.on('end', () => {
+          if (aborted) return;
+          let parsed = {};
+          try {
+            parsed = rawBody ? JSON.parse(rawBody) : {};
+          } catch {
+            sendJson(res, 400, { ok: false, error: 'JSON inválido' });
+            return;
+          }
+          void startUsbPhoneScanner({
+            serial: typeof parsed.serial === 'string' ? parsed.serial : '',
+            mode: parsed.mode === 'inventory' ? 'inventory' : 'pos',
+          })
+            .then((result) => {
+              sendJson(res, result.ok ? 200 : 400, result);
+            })
+            .catch((err) => {
+              console.error('Error al iniciar escáner USB:', err);
+              sendJson(res, 500, {
+                ok: false,
+                error: 'Error al configurar el túnel USB del escáner.',
+              });
+            });
+        });
         return;
       }
 
@@ -1178,6 +1456,16 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', () => {
+    if (activeAdbPath) {
+      try {
+        execFileSync(activeAdbPath, ['kill-server'], {
+          windowsHide: true,
+          timeout: 1200,
+        });
+      } catch {
+        // ignore adb shutdown errors
+      }
+    }
     for (const client of sseClients) {
       try {
         client.end();

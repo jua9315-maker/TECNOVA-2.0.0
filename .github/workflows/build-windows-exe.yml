@@ -52,6 +52,21 @@ jobs:
       - name: Instalar dependencias
         run: npm ci --include=dev
 
+      - name: Incluir Android ADB oficial (Platform-Tools)
+        shell: pwsh
+        run: |
+          $zipPath = Join-Path $env:TEMP "platform-tools-win.zip"
+          $extractDir = Join-Path $env:TEMP "platform-tools-extract"
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zipPath
+          if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          New-Item -ItemType Directory -Force -Path "electron-tools" | Out-Null
+          Copy-Item (Join-Path $extractDir "platform-tools\adb.exe") "electron-tools\adb.exe" -Force
+          Copy-Item (Join-Path $extractDir "platform-tools\AdbWinApi.dll") "electron-tools\AdbWinApi.dll" -Force
+          Copy-Item (Join-Path $extractDir "platform-tools\AdbWinUsbApi.dll") "electron-tools\AdbWinUsbApi.dll" -Force
+          Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+          Remove-Item $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+
       - name: Compilar aplicación y generar EXE
         run: npm run electron:build:win
         env:

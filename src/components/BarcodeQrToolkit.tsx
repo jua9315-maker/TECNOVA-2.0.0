@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Smartphone,
+  Usb,
   Video,
   Wifi,
   X,
@@ -54,6 +55,7 @@ export interface LanBridgeInterface {
   ip: string;
   name: string;
   virtual: boolean;
+  usb?: boolean;
   recommended: boolean;
 }
 
@@ -69,6 +71,8 @@ export interface LanBridgeInfo {
   urls: string[];
   caUrls: string[];
   caFingerprint: string;
+  usbToolsReady?: boolean;
+  usbUrl?: string;
   phoneConnected: boolean;
   totalScans: number;
   clients: number;
@@ -264,11 +268,31 @@ export function QrCodeImg({
   );
 }
 
-export function PhoneConnectionPanel() {
+export function PhoneConnectionPanel({
+  defaultMode = 'pos',
+  initialTransport = 'usb',
+}: {
+  defaultMode?: 'pos' | 'inventory';
+  initialTransport?: 'usb' | 'wifi';
+} = {}) {
   const [lanBridgeUrl] = useState<string | null>(() => getLanBridgeBaseUrl());
   const [lanInfo, setLanInfo] = useState<LanBridgeInfo | null>(null);
   const [lanLoading, setLanLoading] = useState(false);
   const [lanError, setLanError] = useState<string | null>(null);
+  const [transport, setTransport] = useState<'usb' | 'wifi'>(initialTransport);
+  const [usbTargetMode, setUsbTargetMode] = useState<'pos' | 'inventory'>(defaultMode);
+  const [usbBusy, setUsbBusy] = useState(false);
+  const [usbInstallingAdb, setUsbInstallingAdb] = useState(false);
+  const [usbSession, setUsbSession] = useState<{
+    ok: boolean;
+    deviceName?: string;
+    serial?: string;
+    url?: string;
+    openedOnPhone?: boolean;
+    needsAdbInstall?: boolean;
+    message?: string;
+  } | null>(null);
+  const [copiedUsbUrl, setCopiedUsbUrl] = useState(false);
   const [selectedUrlIdx, setSelectedUrlIdx] = useState(0);
   const [connectionProtocol, setConnectionProtocol] = useState<'http' | 'https'>('http');
   const [customIp, setCustomIp] = useState('');
@@ -292,7 +316,7 @@ export function PhoneConnectionPanel() {
         const res = await fetch(`${lanBridgeUrl}/api/lan-scanner/info`, {
           cache: 'no-store',
         });
-        if (!res.ok) throw new Error('No se pudo consultar el puente Wi-Fi.');
+        if (!res.ok) throw new Error('No se pudo consultar el servicio del escáner.');
         const data = (await res.json()) as LanBridgeInfo;
         if (!cancelled) {
           setLanInfo(data);
@@ -301,7 +325,7 @@ export function PhoneConnectionPanel() {
       } catch {
         if (!cancelled) {
           setLanError(
-            'El puente Wi-Fi solo se activa al ejecutar TECNOVA como aplicación de escritorio en Windows (.exe).'
+            'El enlace por cable USB o Wi-Fi se activa al ejecutar TECNOVA como aplicación de escritorio en Windows (.exe).'
           );
         }
       } finally {
@@ -341,13 +365,14 @@ export function PhoneConnectionPanel() {
   const effectiveIp =
     useCustomIp && isCustomIpValid ? trimmedCustomIp : selectedInterfaceIp;
 
+  const modeQuery = defaultMode === 'inventory' ? 'inventory' : 'pos';
   const activeHttpUrl =
     lanInfo && effectiveIp
-      ? `http://${effectiveIp}:${lanInfo.port}/?mobile-scanner=1&pin=${lanInfo.pin}`
+      ? `http://${effectiveIp}:${lanInfo.port}/?mobile-scanner=1&pin=${lanInfo.pin}&mode=${modeQuery}`
       : '';
   const activeHttpsUrl =
     lanInfo && effectiveIp
-      ? `https://${effectiveIp}:${lanInfo.httpsPort}/?mobile-scanner=1&pin=${lanInfo.pin}`
+      ? `https://${effectiveIp}:${lanInfo.httpsPort}/?mobile-scanner=1&pin=${lanInfo.pin}&mode=${modeQuery}`
       : '';
   const activeWifiUrl =
     connectionProtocol === 'http' ? activeHttpUrl : activeHttpsUrl;
@@ -355,10 +380,98 @@ export function PhoneConnectionPanel() {
     lanInfo && effectiveIp
       ? `http://${effectiveIp}:${lanInfo.port}/api/lan-scanner/ca.cer`
       : '';
+  const computedUsbUrl = lanInfo
+    ? `http://127.0.0.1:${lanInfo.port}/?mobile-scanner=1&pin=${lanInfo.pin}&mode=${usbTargetMode}&transport=usb`
+    : '';
+  const displayUsbUrl = usbSession?.url || computedUsbUrl;
 
   const isWindows =
     lanInfo?.platform === 'win32' ||
     (typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent));
+
+  const handleStartUsbScanner = async (overrideMode?: 'pos' | 'inventory') => {
+    if (!lanBridgeUrl || usbBusy) return;
+    const chosenMode = overrideMode || usbTargetMode;
+    setUsbBusy(true);
+    try {
+      const res = await fetch(`${lanBridgeUrl}/api/usb-phone/start-scanner`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: chosenMode }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        deviceName?: string;
+        serial?: string;
+        url?: string;
+        openedOnPhone?: boolean;
+        needsAdbInstall?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setUsbSession({
+          ok: false,
+          needsAdbInstall: Boolean(data.needsAdbInstall),
+          message:
+            data.error ||
+            'No se pudo enlazar el teléfono por cable USB.',
+        });
+      } else {
+        setUsbSession({
+          ok: true,
+          deviceName: data.deviceName || 'Teléfono Android',
+          serial: data.serial,
+          url: data.url,
+          openedOnPhone: Boolean(data.openedOnPhone),
+          message: data.openedOnPhone
+            ? 'Túnel USB activo y escáner abierto en el teléfono.'
+            : 'Túnel USB activo. Abre el enlace en Chrome de tu teléfono.',
+        });
+        setReloadTick((t) => t + 1);
+      }
+    } catch {
+      setUsbSession({
+        ok: false,
+        message: 'No se pudo comunicar con el servicio USB de TECNOVA.',
+      });
+    } finally {
+      setUsbBusy(false);
+    }
+  };
+
+  const handleInstallAdbAndConnect = async () => {
+    if (!lanBridgeUrl || usbInstallingAdb) return;
+    setUsbInstallingAdb(true);
+    try {
+      const res = await fetch(`${lanBridgeUrl}/api/usb-phone/install-adb`, {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setUsbSession({
+          ok: false,
+          needsAdbInstall: true,
+          message:
+            data.error || 'No se pudo descargar Android ADB oficial.',
+        });
+        return;
+      }
+      setReloadTick((t) => t + 1);
+      await handleStartUsbScanner();
+    } catch {
+      setUsbSession({
+        ok: false,
+        needsAdbInstall: true,
+        message: 'Error al descargar Android ADB oficial.',
+      });
+    } finally {
+      setUsbInstallingAdb(false);
+    }
+  };
 
   const handleOpenFirewall = async () => {
     if (!lanBridgeUrl || firewallBusy) return;
@@ -405,7 +518,7 @@ export function PhoneConnectionPanel() {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-slate-900 font-semibold">
               <Smartphone className="w-4 h-4 text-blue-700" />
-              <span>Conectar Teléfono como Escáner Inalámbrico (Wi-Fi)</span>
+              <span>Conectar Teléfono como Escáner (Cable USB o Wi-Fi)</span>
             </div>
             {lanBridgeUrl && (
               <button
@@ -420,7 +533,7 @@ export function PhoneConnectionPanel() {
           </div>
           <p>
             {lanError ||
-              'Ejecuta TECNOVA como aplicación de escritorio instalada en Windows (.exe) para iniciar el puente Wi-Fi local y conectar tu teléfono por IP.'}
+              'Ejecuta TECNOVA como aplicación de escritorio instalada en Windows (.exe) para usar tu teléfono como escáner por cable USB o Wi-Fi.'}
           </p>
         </div>
       ) : lanLoading && !lanInfo ? (
@@ -429,246 +542,430 @@ export function PhoneConnectionPanel() {
         </div>
       ) : lanInfo ? (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 p-1 bg-slate-200/75 rounded-lg">
+          {/* Transport Switcher: Cable USB vs Wi-Fi */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+            <div className="flex items-center gap-1 p-1 bg-slate-200/80 rounded-lg">
               <button
                 type="button"
-                onClick={() => setConnectionProtocol('http')}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
-                  connectionProtocol === 'http'
+                onClick={() => setTransport('usb')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                  transport === 'usb'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Conexión Directa (HTTP · Sin certificado)
+                <Usb className="w-3.5 h-3.5 text-blue-700" />
+                Por Cable USB (Sin Wi-Fi)
               </button>
               <button
                 type="button"
-                onClick={() => setConnectionProtocol('https')}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
-                  connectionProtocol === 'https'
+                onClick={() => setTransport('wifi')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                  transport === 'wifi'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Video Continuo (HTTPS)
+                <Wifi className="w-3.5 h-3.5 text-slate-700" />
+                Por Wi-Fi / Red
               </button>
             </div>
-            <span className="text-[11px] font-mono text-slate-500">
-              Puertos {lanInfo.port} / {lanInfo.httpsPort}
+
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border ${
+                lanInfo.phoneConnected
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-white text-slate-600 border-slate-200'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  lanInfo.phoneConnected ? 'bg-emerald-600' : 'bg-slate-400'
+                }`}
+              />
+              {lanInfo.phoneConnected
+                ? `Teléfono conectado (${lanInfo.totalScans} envíos)`
+                : 'Esperando conexión'}
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-            <label className="block space-y-1">
-              <span className="text-xs font-medium text-slate-700">
-                Red / dirección IP de esta PC
-              </span>
-              <select
-                value={useCustomIp ? '__custom__' : String(safeIdx)}
-                onChange={(e) => {
-                  if (e.target.value === '__custom__') {
-                    setUseCustomIp(true);
-                  } else {
-                    setUseCustomIp(false);
-                    setSelectedUrlIdx(Number(e.target.value));
-                  }
-                }}
-                className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
-              >
-                {interfaceOptions.map((iface, index) => (
-                  <option key={iface.ip} value={index}>
-                    {iface.ip} — {iface.name}
-                    {iface.recommended
-                      ? ' (Recomendada)'
-                      : iface.virtual
-                        ? ' (Virtual / VPN)'
-                        : ''}
-                  </option>
-                ))}
-                <option value="__custom__">Escribir otra IP manualmente...</option>
-              </select>
-            </label>
-
-            {useCustomIp ? (
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-700">
-                  IP manual de la PC (ej. de ipconfig)
-                </span>
-                <input
-                  type="text"
-                  value={customIp}
-                  onChange={(e) => setCustomIp(e.target.value)}
-                  placeholder="Ej: 192.168.1.45"
-                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700"
-                />
-              </label>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-                {isWindows && (
-                  <button
-                    type="button"
-                    disabled={firewallBusy}
-                    onClick={() => void handleOpenFirewall()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors disabled:opacity-50"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    {firewallBusy
-                      ? 'Abriendo puertos...'
-                      : 'Permitir en Firewall'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setReloadTick((t) => t + 1)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors"
-                  title="Actualizar direcciones IP detectadas"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Actualizar IP
-                </button>
-              </div>
-            )}
-          </div>
-
-          {useCustomIp && trimmedCustomIp && !isCustomIpValid && (
-            <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
-              Ingresa una IPv4 válida (ejemplo: 192.168.1.45).
-            </p>
-          )}
-
-          {firewallFeedback && (
-            <div
-              className={`text-xs px-3 py-2 rounded-lg border ${
-                firewallFeedback.ok
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-amber-50 border-amber-200 text-amber-800'
-              }`}
-            >
-              {firewallFeedback.message}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-4 items-center">
-            <div className="flex flex-col items-center gap-2 bg-white p-3 rounded-xl border border-slate-200 mx-auto">
-              {activeWifiUrl ? (
-                <QrCodeImg value={activeWifiUrl} size={156} />
-              ) : (
-                <div className="w-[156px] h-[156px] flex items-center justify-center text-xs text-slate-400 text-center px-2">
-                  Sin red Wi-Fi detectada
-                </div>
-              )}
-              <span className="text-[11px] font-mono font-semibold text-slate-700">
-                PIN: {lanInfo.pin}
-              </span>
-              <span className="text-[10px] text-slate-500 text-center">
-                {connectionProtocol === 'http'
-                  ? `QR Directo HTTP :${lanInfo.port}`
-                  : `QR HTTPS :${lanInfo.httpsPort}`}
-              </span>
-            </div>
-
-            <div className="space-y-3 min-w-0">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-900 inline-flex items-center gap-1.5">
-                  <Smartphone className="w-4 h-4 text-blue-700" />
-                  Conexión del teléfono
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-medium rounded-md border ${
-                    lanInfo.phoneConnected
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-slate-100 text-slate-600 border-slate-200'
-                  }`}
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      lanInfo.phoneConnected ? 'bg-emerald-600' : 'bg-slate-400'
-                    }`}
-                  />
-                  {lanInfo.phoneConnected
-                    ? `Teléfono conectado (${lanInfo.totalScans} envíos)`
-                    : 'Esperando conexión'}
-                </span>
-              </div>
-
-              {connectionProtocol === 'http' ? (
-                <ol className="text-xs text-slate-600 space-y-1 list-decimal list-inside">
-                  <li>Conecta la PC y el teléfono a la misma red Wi-Fi (sin datos móviles).</li>
-                  <li>Escanea este QR o abre el enlace HTTP en Chrome / Safari del teléfono.</li>
-                  <li>Toca el botón de cámara del teléfono para leer códigos al instante.</li>
-                  <li>No requiere instalar certificados; evita seleccionar redes Virtual / VPN arriba.</li>
-                </ol>
-              ) : (
-                <ol className="text-xs text-slate-600 space-y-1 list-decimal list-inside">
-                  <li>Conecta la PC y el teléfono a la misma red Wi-Fi.</li>
-                  <li>Instala y confía el certificado CA antes de abrir el QR HTTPS.</li>
-                  <li>Escanea el QR principal y concede permiso de cámara al navegador.</li>
-                  <li>Si el certificado falla en tu teléfono, cambia arriba a Conexión Directa (HTTP).</li>
-                </ol>
-              )}
-
-              {connectionProtocol === 'https' && activeCaUrl && (
-                <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
-                  <div className="shrink-0 rounded-md border border-amber-200 bg-white p-1.5">
-                    <QrCodeImg value={activeCaUrl} size={88} />
+          {transport === 'usb' ? (
+            <div className="space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3.5 rounded-xl border border-slate-200">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                    <Usb className="w-4 h-4 text-blue-700 shrink-0" />
+                    <span>Escáner directo por Cable USB (Sin Wi-Fi ni Firewall)</span>
                   </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="text-[11px] font-semibold text-amber-950">
-                      Certificado CA para HTTPS local
-                    </p>
-                    <p className="text-[10px] leading-relaxed text-amber-900">
-                      Escanea para descargarlo, instálalo como CA en Ajustes de Seguridad y confía solo en tu PC.
-                    </p>
-                    <p className="text-[9px] font-mono text-amber-950 break-all">
-                      Huella SHA-256: {lanInfo.caFingerprint}
-                    </p>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Crea un túnel seguro por cable hacia Android para abrir el escáner con{' '}
+                    <strong className="font-semibold text-slate-800">
+                      cámara continua al instante
+                    </strong>{' '}
+                    sin instalar certificados.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg border border-slate-200">
                     <button
                       type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(activeCaUrl);
-                        setCopiedCaUrl(true);
-                        setTimeout(() => setCopiedCaUrl(false), 1800);
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-md"
+                      onClick={() => setUsbTargetMode('pos')}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                        usbTargetMode === 'pos'
+                          ? 'bg-blue-700 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
                     >
-                      <Copy className="w-3 h-3" />
-                      {copiedCaUrl ? 'Enlace copiado' : 'Copiar enlace del certificado'}
+                      Para POS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUsbTargetMode('inventory')}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                        usbTargetMode === 'inventory'
+                          ? 'bg-emerald-700 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Para Inventario
                     </button>
                   </div>
-                </div>
-              )}
 
-              {activeWifiUrl && (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={activeWifiUrl}
-                    aria-label="Enlace del escáner del teléfono"
-                    className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono bg-white border border-slate-200 rounded-lg text-slate-600"
-                  />
                   <button
                     type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(activeWifiUrl);
-                      setCopiedUrl(true);
-                      setTimeout(() => setCopiedUrl(false), 1800);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg shrink-0"
+                    disabled={usbBusy || usbInstallingAdb}
+                    onClick={() => void handleStartUsbScanner()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50 ml-auto sm:ml-0"
                   >
-                    <Copy className="w-3 h-3" />
-                    {copiedUrl ? 'Copiado' : 'Copiar'}
+                    <Smartphone className="w-3.5 h-3.5" />
+                    {usbBusy
+                      ? 'Conectando USB...'
+                      : usbSession?.ok
+                        ? 'Reabrir en Teléfono (USB)'
+                        : 'Conectar y Abrir en Teléfono'}
                   </button>
+                </div>
+              </div>
+
+              {usbSession && !usbSession.ok && (
+                <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 space-y-2.5 text-xs text-amber-950">
+                  <p className="font-medium">{usbSession.message}</p>
+                  {usbSession.needsAdbInstall && isWindows && (
+                    <button
+                      type="button"
+                      disabled={usbInstallingAdb}
+                      onClick={() => void handleInstallAdbAndConnect()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {usbInstallingAdb
+                        ? 'Descargando ADB oficial...'
+                        : 'Instalar ADB oficial en TECNOVA'}
+                    </button>
+                  )}
                 </div>
               )}
 
+              {usbSession?.ok && (
+                <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                      <span>
+                        Conectado por USB: {usbSession.deviceName}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono text-emerald-800">
+                      PIN: {lanInfo.pin}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-900">
+                    {usbSession.openedOnPhone
+                      ? 'El escáner ya se abrió en el navegador de tu teléfono con cámara en vivo lista. Cada código escaneado llegará directo al PC por cable USB.'
+                      : 'Túnel USB creado. Abre el siguiente enlace en Chrome de tu teléfono (o escanea el QR de respaldo):'}
+                  </p>
+
+                  {displayUsbUrl && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={displayUsbUrl}
+                        aria-label="Enlace USB del escáner móvil"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono bg-white border border-emerald-200 rounded-lg text-slate-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(displayUsbUrl);
+                          setCopiedUsbUrl(true);
+                          setTimeout(() => setCopiedUsbUrl(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-emerald-900 bg-white border border-emerald-300 hover:bg-emerald-100 rounded-lg shrink-0"
+                      >
+                        <Copy className="w-3 h-3" />
+                        {copiedUsbUrl ? 'Copiado' : 'Copiar'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <ol className="text-xs text-slate-600 space-y-1 list-decimal list-inside">
+                <li>
+                  Conecta tu teléfono Android a la computadora con un cable USB de datos.
+                </li>
+                <li>
+                  Activa <strong className="font-semibold text-slate-800">Depuración USB</strong> en
+                  Opciones de desarrollador y acepta <strong className="font-semibold text-slate-800">Permitir depuración USB</strong> en la pantalla del teléfono.
+                </li>
+                <li>
+                  Pulsa <strong className="font-semibold text-slate-800">Conectar y Abrir en Teléfono</strong> arriba: la cámara en vivo arrancará automáticamente sin Wi-Fi.
+                </li>
+              </ol>
+
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                ¿La IP sigue sin responder? Revisa que el Wi-Fi de Windows esté en red Privada, pulsa{' '}
-                <strong className="font-semibold text-slate-700">Permitir en Firewall</strong> y comprueba en la lista que no hayas elegido una IP Virtual / VPN.
+                ¿Usas iPhone o no quieres activar Depuración USB? Activa{' '}
+                <strong className="font-semibold text-slate-700">
+                  Compartir internet por USB (Anclaje USB)
+                </strong>{' '}
+                en el teléfono y elige esa interfaz USB en la pestaña{' '}
+                <strong className="font-semibold text-slate-700">Por Wi-Fi / Red</strong>.
               </p>
             </div>
-          </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 p-1 bg-slate-200/75 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setConnectionProtocol('http')}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                      connectionProtocol === 'http'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Conexión Directa (HTTP · Sin certificado)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConnectionProtocol('https')}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                      connectionProtocol === 'https'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Video Continuo (HTTPS)
+                  </button>
+                </div>
+                <span className="text-[11px] font-mono text-slate-500">
+                  Puertos {lanInfo.port} / {lanInfo.httpsPort}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-slate-700">
+                    Red / dirección IP de esta PC
+                  </span>
+                  <select
+                    value={useCustomIp ? '__custom__' : String(safeIdx)}
+                    onChange={(e) => {
+                      if (e.target.value === '__custom__') {
+                        setUseCustomIp(true);
+                      } else {
+                        setUseCustomIp(false);
+                        setSelectedUrlIdx(Number(e.target.value));
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
+                  >
+                    {interfaceOptions.map((iface, index) => (
+                      <option key={iface.ip} value={index}>
+                        {iface.ip} — {iface.name}
+                        {iface.usb
+                          ? ' (Cable USB / Tethering)'
+                          : iface.recommended
+                            ? ' (Recomendada)'
+                            : iface.virtual
+                              ? ' (Virtual / VPN)'
+                              : ''}
+                      </option>
+                    ))}
+                    <option value="__custom__">Escribir otra IP manualmente...</option>
+                  </select>
+                </label>
+
+                {useCustomIp ? (
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium text-slate-700">
+                      IP manual de la PC (ej. de ipconfig)
+                    </span>
+                    <input
+                      type="text"
+                      value={customIp}
+                      onChange={(e) => setCustomIp(e.target.value)}
+                      placeholder="Ej: 192.168.1.45"
+                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-700"
+                    />
+                  </label>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                    {isWindows && (
+                      <button
+                        type="button"
+                        disabled={firewallBusy}
+                        onClick={() => void handleOpenFirewall()}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors disabled:opacity-50"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        {firewallBusy
+                          ? 'Abriendo puertos...'
+                          : 'Permitir en Firewall'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setReloadTick((t) => t + 1)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors"
+                      title="Actualizar direcciones IP detectadas"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Actualizar IP
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {useCustomIp && trimmedCustomIp && !isCustomIpValid && (
+                <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
+                  Ingresa una IPv4 válida (ejemplo: 192.168.1.45).
+                </p>
+              )}
+
+              {firewallFeedback && (
+                <div
+                  className={`text-xs px-3 py-2 rounded-lg border ${
+                    firewallFeedback.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}
+                >
+                  {firewallFeedback.message}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-4 items-center">
+                <div className="flex flex-col items-center gap-2 bg-white p-3 rounded-xl border border-slate-200 mx-auto">
+                  {activeWifiUrl ? (
+                    <QrCodeImg value={activeWifiUrl} size={156} />
+                  ) : (
+                    <div className="w-[156px] h-[156px] flex items-center justify-center text-xs text-slate-400 text-center px-2">
+                      Sin red Wi-Fi detectada
+                    </div>
+                  )}
+                  <span className="text-[11px] font-mono font-semibold text-slate-700">
+                    PIN: {lanInfo.pin}
+                  </span>
+                  <span className="text-[10px] text-slate-500 text-center">
+                    {connectionProtocol === 'http'
+                      ? `QR Directo HTTP :${lanInfo.port}`
+                      : `QR HTTPS :${lanInfo.httpsPort}`}
+                  </span>
+                </div>
+
+                <div className="space-y-3 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                      <Smartphone className="w-4 h-4 text-blue-700" />
+                      Conexión por Wi-Fi o Anclaje USB
+                    </span>
+                  </div>
+
+                  {connectionProtocol === 'http' ? (
+                    <ol className="text-xs text-slate-600 space-y-1 list-decimal list-inside">
+                      <li>Conecta la PC y el teléfono al mismo Wi-Fi (o activa Anclaje USB).</li>
+                      <li>Escanea este QR o abre el enlace HTTP en Chrome / Safari del teléfono.</li>
+                      <li>Toca el botón de cámara del teléfono para leer códigos al instante.</li>
+                      <li>No requiere instalar certificados; evita seleccionar redes Virtual / VPN arriba.</li>
+                    </ol>
+                  ) : (
+                    <ol className="text-xs text-slate-600 space-y-1 list-decimal list-inside">
+                      <li>Conecta la PC y el teléfono a la misma red Wi-Fi (o Anclaje USB).</li>
+                      <li>Instala y confía el certificado CA antes de abrir el QR HTTPS.</li>
+                      <li>Escanea el QR principal y concede permiso de cámara al navegador.</li>
+                      <li>Si el certificado falla en tu teléfono, cambia arriba a Conexión Directa (HTTP).</li>
+                    </ol>
+                  )}
+
+                  {connectionProtocol === 'https' && activeCaUrl && (
+                    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                      <div className="shrink-0 rounded-md border border-amber-200 bg-white p-1.5">
+                        <QrCodeImg value={activeCaUrl} size={88} />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="text-[11px] font-semibold text-amber-950">
+                          Certificado CA para HTTPS local
+                        </p>
+                        <p className="text-[10px] leading-relaxed text-amber-900">
+                          Escanea para descargarlo, instálalo como CA en Ajustes de Seguridad y confía solo en tu PC.
+                        </p>
+                        <p className="text-[9px] font-mono text-amber-950 break-all">
+                          Huella SHA-256: {lanInfo.caFingerprint}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(activeCaUrl);
+                            setCopiedCaUrl(true);
+                            setTimeout(() => setCopiedCaUrl(false), 1800);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-md"
+                        >
+                          <Copy className="w-3 h-3" />
+                          {copiedCaUrl ? 'Enlace copiado' : 'Copiar enlace del certificado'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeWifiUrl && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={activeWifiUrl}
+                        aria-label="Enlace del escáner del teléfono"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono bg-white border border-slate-200 rounded-lg text-slate-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(activeWifiUrl);
+                          setCopiedUrl(true);
+                          setTimeout(() => setCopiedUrl(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg shrink-0"
+                      >
+                        <Copy className="w-3 h-3" />
+                        {copiedUrl ? 'Copiado' : 'Copiar'}
+                      </button>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    ¿La IP sigue sin responder? Cambia arriba a{' '}
+                    <strong className="font-semibold text-slate-700">Por Cable USB (Sin Wi-Fi)</strong>,
+                    revisa que el Wi-Fi de Windows esté en red Privada o pulsa{' '}
+                    <strong className="font-semibold text-slate-700">Permitir en Firewall</strong>.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       ) : null}
     </div>
@@ -1548,8 +1845,8 @@ export function ScannerModal({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Wifi className="w-3.5 h-3.5" />
-                Teléfono por Wi-Fi
+                <Smartphone className="w-3.5 h-3.5" />
+                Teléfono (USB / Wi-Fi)
               </button>
             </div>
 
@@ -1676,7 +1973,12 @@ export function ScannerModal({
             </div>
           )}
 
-          {scanMode === 'wifi' && <PhoneConnectionPanel />}
+          {scanMode === 'wifi' && (
+            <PhoneConnectionPanel
+              defaultMode={autoAddPos ? 'pos' : 'inventory'}
+              initialTransport="usb"
+            />
+          )}
 
           {feedback && (
             <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">

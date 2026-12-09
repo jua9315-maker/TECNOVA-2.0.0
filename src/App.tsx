@@ -37,10 +37,15 @@ import {
 import {
   extractCodeToken,
   getLanBridgeBaseUrl,
+  isMobileOrTouchDevice,
   playScannerBeep,
   ScannerModal,
   type ScannerContextMode,
 } from './components/BarcodeQrToolkit';
+import {
+  extractImeiToken,
+  isValidImei15,
+} from './components/UsbPhoneImeiModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   VisualPatchApplier,
@@ -184,6 +189,10 @@ function WorkspaceApp() {
   } | null>(null);
   const [queuedPosProduct, setQueuedPosProduct] = useState<{
     product: Product;
+    seq: number;
+  } | null>(null);
+  const [queuedPosImei, setQueuedPosImei] = useState<{
+    imei: string;
     seq: number;
   } | null>(null);
   const [phoneScanBanner, setPhoneScanBanner] = useState<{
@@ -563,6 +572,24 @@ function WorkspaceApp() {
                 p.qrCodeData.toLowerCase() === lower)
           );
           if (!match) {
+            const imeiCandidate = extractImeiToken(token);
+            if (
+              isValidImei15(imeiCandidate) ||
+              /^\d{15}$/.test(imeiCandidate)
+            ) {
+              scanSeqRef.current += 1;
+              setQueuedPosImei({
+                imei: imeiCandidate,
+                seq: scanSeqRef.current,
+              });
+              setActiveTab('pos');
+              playScannerBeep('ok');
+              setPhoneScanBanner({
+                kind: 'ok',
+                message: `IMEI recibido desde teléfono -> POS: ${imeiCandidate}`,
+              });
+              return;
+            }
             playScannerBeep('error');
             setPhoneScanBanner({
               kind: 'error',
@@ -715,7 +742,9 @@ function WorkspaceApp() {
 
   const openScannerForContext = (ctx: ScannerContextMode) => {
     setScannerContext(ctx);
-    setScannerStartMode('camera');
+    setScannerStartMode(
+      ctx === 'pos' && !isMobileOrTouchDevice() ? 'wifi' : 'camera'
+    );
     setScannerOpen(true);
   };
 
@@ -1223,6 +1252,8 @@ function WorkspaceApp() {
                   }
                   queuedProduct={queuedPosProduct}
                   onConsumeQueuedProduct={() => setQueuedPosProduct(null)}
+                  queuedImei={queuedPosImei}
+                  onConsumeQueuedImei={() => setQueuedPosImei(null)}
                   developerSettings={developerSystem}
                   posSettings={posSettings}
                   warrantySheetSettings={warrantySheetSettings}

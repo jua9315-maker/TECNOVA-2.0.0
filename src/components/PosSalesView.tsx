@@ -12,6 +12,7 @@ import {
   Printer,
   QrCode,
   Receipt,
+  ScanBarcode,
   Search,
   ShieldCheck,
   ShoppingCart,
@@ -54,6 +55,7 @@ import {
 import {
   detectUsbPhonesFromBridge,
   extractImeiToken,
+  isValidImei15,
   UsbPhoneImeiModal,
   type UsbDetectedPhone,
 } from './UsbPhoneImeiModal';
@@ -152,6 +154,8 @@ export function PosSalesView({
   onOpenReceiptSettings,
   queuedProduct,
   onConsumeQueuedProduct,
+  queuedImei = null,
+  onConsumeQueuedImei,
   developerSettings = DEFAULT_DEVELOPER_SYSTEM_SETTINGS,
   posSettings = DEFAULT_POS_SETTINGS,
   warrantySheetSettings = DEFAULT_WARRANTY_SHEET_SETTINGS,
@@ -172,6 +176,8 @@ export function PosSalesView({
   onOpenReceiptSettings?: () => void;
   queuedProduct: { product: Product; seq: number } | null;
   onConsumeQueuedProduct: () => void;
+  queuedImei?: { imei: string; seq: number } | null;
+  onConsumeQueuedImei?: () => void;
   developerSettings?: DeveloperSystemSettings;
   posSettings?: PosSettings;
   warrantySheetSettings?: WarrantySheetSettings;
@@ -276,6 +282,16 @@ export function PosSalesView({
     if (posSettings.clearSearchAfterAdd) {
       setSearch('');
     }
+    if (product.imeiRequired || product.category === 'Smartphones') {
+      setTimeout(() => {
+        const el = document.getElementById(
+          `pos-imei-input-${product.id}`
+        ) as HTMLInputElement | null;
+        if (el && !el.value.trim()) {
+          el.focus();
+        }
+      }, 60);
+    }
   };
 
   useEffect(() => {
@@ -285,6 +301,40 @@ export function PosSalesView({
       onConsumeQueuedProduct();
     }
   }, [queuedProduct, onConsumeQueuedProduct]);
+
+  useEffect(() => {
+    if (!queuedImei?.imei) return;
+    const cleanImei = extractImeiToken(queuedImei.imei).slice(0, 40);
+    setSubTab('pos');
+    const target = cart.find(
+      (c) =>
+        (c.product.imeiRequired || c.product.category === 'Smartphones') &&
+        !c.imei.trim()
+    );
+    if (target) {
+      setCart((prev) =>
+        prev.map((item) =>
+          item.product.id === target.product.id && !item.imei.trim()
+            ? { ...item, imei: cleanImei }
+            : item
+        )
+      );
+      setUsbAutoBanner({
+        kind: 'ok',
+        message: `IMEI ${cleanImei} recibido del teléfono y asignado a ${target.product.name}.`,
+        targetProductId: target.product.id,
+      });
+    } else {
+      setUsbAutoBanner({
+        kind: 'info',
+        message: `IMEI ${cleanImei} escaneado desde teléfono. Agrega un smartphone al carrito para asignarlo.`,
+      });
+    }
+    if (posSettings.playSoundFeedback) {
+      playPosBeep('add');
+    }
+    onConsumeQueuedImei?.();
+  }, [queuedImei, cart, onConsumeQueuedImei, posSettings.playSoundFeedback]);
 
   const updateCartQty = (productId: string, delta: number) => {
     setCart((prev) =>
@@ -891,15 +941,42 @@ export function PosSalesView({
                             p.sku.toLowerCase() === lower ||
                             p.qrCodeData.toLowerCase() === lower)
                       );
+                      if (exact) {
+                        e.preventDefault();
+                        addToCart(exact);
+                        setSearch('');
+                        return;
+                      }
+                      const imeiCandidate = extractImeiToken(token);
+                      if (
+                        pendingImeiCartItem &&
+                        (isValidImei15(imeiCandidate) || /^\d{15}$/.test(imeiCandidate))
+                      ) {
+                        e.preventDefault();
+                        updateCartImei(
+                          pendingImeiCartItem.product.id,
+                          imeiCandidate.slice(0, 40)
+                        );
+                        setSearch('');
+                        if (posSettings.playSoundFeedback) {
+                          playPosBeep('add');
+                        }
+                        setUsbAutoBanner({
+                          kind: 'ok',
+                          message: `IMEI ${imeiCandidate} escaneado con lector y asignado a ${pendingImeiCartItem.product.name}.`,
+                          targetProductId: pendingImeiCartItem.product.id,
+                        });
+                        return;
+                      }
                       const candidate =
-                        exact || (filteredProducts.length === 1 ? filteredProducts[0] : undefined);
+                        filteredProducts.length === 1 ? filteredProducts[0] : undefined;
                       if (candidate) {
                         e.preventDefault();
                         addToCart(candidate);
                         setSearch('');
                       }
                     }}
-                    placeholder="Buscar o escanear código de barra, SKU, nombre o marca..."
+                    placeholder="Buscar o escanear código de barra, SKU, IMEI, nombre o marca..."
                     className="w-full pl-9 pr-9 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700 focus:bg-white"
                   />
                   {search && (
@@ -1393,18 +1470,45 @@ export function PosSalesView({
                       {showImeiField && (
                         <div className="flex items-center gap-1.5">
                           <input
+                            id={`pos-imei-input-${item.product.id}`}
                             type="text"
                             required={item.product.imeiRequired}
                             maxLength={40}
                             value={item.imei}
                             onChange={(e) => updateCartImei(item.product.id, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key !== 'Enter') return;
+                              e.preventDefault();
+                              const cleaned = extractImeiToken(item.imei).slice(0, 40);
+                              if (cleaned) {
+                                updateCartImei(item.product.id, cleaned);
+                                if (posSettings.playSoundFeedback) {
+                                  playPosBeep('add');
+                                }
+                              }
+                            }}
                             placeholder={
                               item.product.imeiRequired
-                                ? 'IMEI / Serie obligatorio para garantía'
-                                : 'IMEI opcional o detectado por USB'
+                                ? 'Escanea IMEI con lector, USB o *#06#'
+                                : 'IMEI opcional (lector, USB o *#06#)'
                             }
                             className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-700"
                           />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const el = document.getElementById(
+                                `pos-imei-input-${item.product.id}`
+                              ) as HTMLInputElement | null;
+                              el?.focus();
+                              el?.select();
+                            }}
+                            title="Enfocar campo para escanear IMEI con lector de códigos de barras USB/Bluetooth"
+                            className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md shrink-0"
+                          >
+                            <ScanBarcode className="w-3.5 h-3.5" />
+                            <span>Lector</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => setUsbModalTargetId(item.product.id)}

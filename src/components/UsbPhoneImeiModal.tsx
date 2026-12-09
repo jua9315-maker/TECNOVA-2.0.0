@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Camera,
   CheckCircle2,
+  Download,
   Plus,
   RefreshCw,
   Smartphone,
@@ -196,6 +197,7 @@ export function UsbPhoneImeiModal({
   const [error, setError] = useState<string | null>(null);
   const [selectedCatalogId, setSelectedCatalogId] = useState<string>('');
   const [manualFallbackImei, setManualFallbackImei] = useState('');
+  const [installingAdb, setInstallingAdb] = useState(false);
 
   const runScan = useCallback(async () => {
     if (!bridgeAvailable) return;
@@ -216,6 +218,33 @@ export function UsbPhoneImeiModal({
       setScanning(false);
     }
   }, [bridgeAvailable]);
+
+  const handleInstallAdb = async () => {
+    const bridgeBase = getLanBridgeBaseUrl();
+    if (!bridgeBase || installingAdb) return;
+    setInstallingAdb(true);
+    setError(null);
+    try {
+      const res = await fetch(`${bridgeBase}/api/usb-phone/install-adb`, {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setError(
+          data.error || 'No se pudo descargar Android ADB oficial.'
+        );
+      } else {
+        await runScan();
+      }
+    } catch {
+      setError('No se pudo conectar con el servicio local para instalar ADB.');
+    } finally {
+      setInstallingAdb(false);
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -527,10 +556,25 @@ export function UsbPhoneImeiModal({
           )}
 
           {bridgeAvailable && report?.tools && (
-            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
-              <p className="font-semibold text-slate-800">
-                Estado de controladores locales para lectura automática por cable
-              </p>
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-slate-800">
+                  Estado de controladores locales para lectura automática por cable
+                </p>
+                {!report.tools.adb && (
+                  <button
+                    type="button"
+                    disabled={installingAdb}
+                    onClick={() => void handleInstallAdb()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50"
+                  >
+                    <Download className="w-3 h-3" />
+                    {installingAdb
+                      ? 'Descargando ADB oficial...'
+                      : 'Instalar ADB oficial en TECNOVA'}
+                  </button>
+                )}
+              </div>
               <div className="flex flex-wrap gap-3">
                 <span>
                   Android (ADB):{' '}
@@ -540,8 +584,8 @@ export function UsbPhoneImeiModal({
                     }
                   >
                     {report.tools.adb
-                      ? 'Detectado en la PC'
-                      : 'No encontrado (instala Android Platform-Tools)'}
+                      ? 'Incluido y listo en TECNOVA'
+                      : 'No encontrado en esta PC'}
                   </strong>
                 </span>
                 <span>
