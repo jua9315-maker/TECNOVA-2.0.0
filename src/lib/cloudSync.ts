@@ -1360,8 +1360,13 @@ export async function signInWithGoogleCloud(): Promise<CloudSyncState> {
     } else if (code === 'auth/popup-blocked') {
       message = 'El navegador bloqueó la ventana emergente de Google. Permite las ventanas emergentes e inténtalo de nuevo.';
     } else if (code === 'auth/unauthorized-domain') {
-      message =
-        'Este dominio local no está autorizado aún en Firebase Authentication. Abre desde http://localhost o agrega este origen en Firebase Console.';
+      const originLabel =
+        typeof window !== 'undefined' ? window.location.origin : 'este origen';
+      const is127 =
+        typeof window !== 'undefined' && window.location.hostname === '127.0.0.1';
+      message = is127
+        ? `El dominio ${originLabel} no está autorizado en Firebase Authentication. Abre desde http://localhost${window.location.port ? `:${window.location.port}` : ''} o agrega "${window.location.hostname}" en Firebase Console → Authentication → Settings → Authorized domains.`
+        : `El dominio ${originLabel} no está autorizado aún en Firebase Authentication. Agrégalo en Firebase Console → Authentication → Settings → Authorized domains (o abre desde http://localhost).`;
     } else if (code === 'auth/network-request-failed') {
       message = 'Sin conexión a internet para autenticar con Google.';
     }
