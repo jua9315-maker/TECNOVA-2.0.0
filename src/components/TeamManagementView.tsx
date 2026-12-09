@@ -394,6 +394,7 @@ export function TeamManagementView({
   };
 
   const handleConnectGoogle = async () => {
+    if (!isDeveloper) return;
     setCloudConnecting(true);
     setNotice(null);
     try {
@@ -409,6 +410,7 @@ export function TeamManagementView({
   };
 
   const handleSyncCloudNow = async () => {
+    if (!isDeveloper) return;
     setCloudSyncingNow(true);
     setBackupError(null);
     try {
@@ -425,6 +427,7 @@ export function TeamManagementView({
 
   const handleSaveCloudGrant = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isDeveloper) return;
     setCloudFormError(null);
     setCloudSaving(true);
     try {
@@ -452,6 +455,7 @@ export function TeamManagementView({
   };
 
   const handleToggleGrantActive = async (grant: StoreAccessGrant) => {
+    if (!isDeveloper) return;
     setBusyUid(grant.id);
     try {
       await updateGoogleStoreAccess(grant.id, { active: !grant.active });
@@ -468,6 +472,7 @@ export function TeamManagementView({
     grant: StoreAccessGrant,
     nextRole: 'admin' | 'staff'
   ) => {
+    if (!isDeveloper) return;
     setBusyUid(grant.id);
     try {
       await updateGoogleStoreAccess(grant.id, { role: nextRole });
@@ -481,6 +486,7 @@ export function TeamManagementView({
   };
 
   const handleRevokeGrant = async (grant: StoreAccessGrant) => {
+    if (!isDeveloper) return;
     setBusyUid(grant.id);
     try {
       await revokeGoogleStoreAccess(grant.id);
@@ -540,7 +546,8 @@ export function TeamManagementView({
         </div>
       )}
 
-      {/* Automatic Multi-PC Cloud Synchronization */}
+      {/* Automatic Multi-PC Cloud Synchronization (Developer Only) */}
+      {isDeveloper && (
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1">
@@ -704,6 +711,7 @@ export function TeamManagementView({
           </div>
         )}
       </div>
+      )}
 
       {/* Role Permissions Comparison */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1189,7 +1197,7 @@ export function TeamManagementView({
       )}
 
       {/* Authorize Google Email for Multi-PC Sync Modal */}
-      {cloudModalOpen && (
+      {isDeveloper && cloudModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-lg">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">

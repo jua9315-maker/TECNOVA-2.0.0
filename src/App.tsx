@@ -542,6 +542,12 @@ function WorkspaceApp() {
   }, [canUseVisualEditor, visualEditorOpen]);
 
   useEffect(() => {
+    if (!isFullDeveloper && cloudModalOpen) {
+      setCloudModalOpen(false);
+    }
+  }, [isFullDeveloper, cloudModalOpen]);
+
+  useEffect(() => {
     if (user && !allowedTabs.includes(activeTab) && allowedTabs.length > 0) {
       setActiveTab(allowedTabs[0]);
     }
@@ -1138,31 +1144,33 @@ function WorkspaceApp() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setCloudModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                cloudState.authorized
-                  ? isHeaderDark
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
-                    : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                  : isHeaderDark
-                    ? 'bg-white/10 text-slate-200 border-white/15 hover:bg-white/15'
-                    : 'bg-white/80 text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-              title="Compartir inventarios, ventas y reportes en tiempo real entre varias computadoras"
-            >
-              {cloudState.status === 'syncing' || cloudState.status === 'connecting' ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : cloudState.authorized ? (
-                <Cloud className="w-3.5 h-3.5" />
-              ) : (
-                <CloudOff className="w-3.5 h-3.5" />
-              )}
-              <span className="hidden sm:inline">
-                {cloudState.authorized ? 'Nube Multi-PC' : 'Conectar PCs'}
-              </span>
-            </button>
+            {isFullDeveloper && (
+              <button
+                type="button"
+                onClick={() => setCloudModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  cloudState.authorized
+                    ? isHeaderDark
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+                      : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                    : isHeaderDark
+                      ? 'bg-white/10 text-slate-200 border-white/15 hover:bg-white/15'
+                      : 'bg-white/80 text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+                title="Compartir inventarios, ventas y reportes en tiempo real entre varias computadoras (solo desarrollador)"
+              >
+                {cloudState.status === 'syncing' || cloudState.status === 'connecting' ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : cloudState.authorized ? (
+                  <Cloud className="w-3.5 h-3.5" />
+                ) : (
+                  <CloudOff className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {cloudState.authorized ? 'Nube Multi-PC' : 'Conectar PCs'}
+                </span>
+              </button>
+            )}
 
             {canUseVisualEditor && (
               <button
@@ -1499,7 +1507,7 @@ function WorkspaceApp() {
         isEditMode={canUseVisualEditor && visualEditorOpen}
       />
 
-      {cloudModalOpen && (
+      {isFullDeveloper && cloudModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-xs no-print"
           onClick={() => setCloudModalOpen(false)}
@@ -1576,6 +1584,7 @@ function WorkspaceApp() {
                     type="button"
                     disabled={cloudBusy}
                     onClick={async () => {
+                      if (!isFullDeveloper) return;
                       setCloudBusy(true);
                       try {
                         await syncCloudNow();
@@ -1612,6 +1621,7 @@ function WorkspaceApp() {
                       type="button"
                       disabled={cloudBusy}
                       onClick={async () => {
+                        if (!isFullDeveloper) return;
                         setCloudBusy(true);
                         try {
                           await disconnectGoogleCloud();
@@ -1641,6 +1651,7 @@ function WorkspaceApp() {
                   type="button"
                   disabled={cloudBusy || cloudState.status === 'connecting'}
                   onClick={async () => {
+                    if (!isFullDeveloper) return;
                     setCloudBusy(true);
                     try {
                       await signInWithGoogle();
