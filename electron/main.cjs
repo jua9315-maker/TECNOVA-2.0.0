@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, shell } = require('electron');
+const { app, BrowserWindow, shell } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const http = require('http');
 const https = require('https');
@@ -69,6 +69,12 @@ let caFingerprint = null;
 let serverCertificate = null;
 let serverCertificateIps = [];
 let updatePromptOpen = false;
+let updateWindow = null;
+let mandatoryUpdateActive = false;
+let updateDownloadStarted = false;
+let updateReadyToInstall = false;
+let updateTargetVersion = '';
+let lastUpdateUiPayload = null;
 let activeAdbPath = null;
 let pendingLegacyMigrationJson = null;
 let legacyMigrationResolve = null;
@@ -107,67 +113,342 @@ function isAllowedAuthPopupUrl(rawUrl) {
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
 
-autoUpdater.on('update-available', async (info) => {
+function formatBytesToMb(bytes) {
+  const num = Number(bytes || 0);
+  if (!Number.isFinite(num) || num <= 0) return '0.0 MB';
+  return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatDownloadSpeed(bytesPerSecond) {
+  const speed = Number(bytesPerSecond || 0);
+  if (!Number.isFinite(speed) || speed <= 0) return '';
+  if (speed >= 1024 * 1024) {
+    return `${(speed / (1024 * 1024)).toFixed(1)} MB/s`;
+  }
+  return `${Math.round(speed / 1024)} KB/s`;
+}
+
+function buildMandatoryUpdateHtml(version) {
+  const safeVersion = String(version || '').replace(/[<>&"']/g, '');
+  return `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<title>Actualizando TECNOVA</title>
+<style>
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0f172a; color: #f8fafc; overflow: hidden; user-select: none; }
+  .wrap { height: 100%; padding: 24px 26px; display: flex; flex-direction: column; justify-content: space-between; background: radial-gradient(circle at top right, rgba(37, 99, 235, 0.22), transparent 55%), #0f172a; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(59, 130, 246, 0.16); border: 1px solid rgba(96, 165, 250, 0.35); color: #93c5fd; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; width: fit-content; }
+  h1 { margin: 12px 0 6px; font-size: 18px; font-weight: 700; color: #ffffff; }
+  .sub { margin: 0; font-size: 12.5px; color: #94a3b8; line-height: 1.45; }
+  .progress-card { margin-top: 18px; background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 14px; padding: 14px 16px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; margin-bottom: 8px; }
+  .pct { font-weight: 700; font-size: 14px; color: #60a5fa; font-variant-numeric: tabular-nums; }
+  .status { color: #e2e8f0; font-weight: 600; }
+  .track { width: 100%; height: 10px; border-radius: 999px; background: #1e293b; overflow: hidden; }
+  .fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #2563eb, #38bdf8); transition: width 0.2s ease; }
+  .meta { margin-top: 8px; display: flex; justify-content: space-between; font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+  .error-box { display: none; margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(248, 113, 113, 0.4); color: #fecaca; font-size: 12px; line-height: 1.4; }
+  .actions { display: none; margin-top: 14px; gap: 8px; justify-content: flex-end; }
+  .btn { border: 0; border-radius: 10px; padding: 9px 14px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .btn-primary { background: #2563eb; color: #ffffff; }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-ghost { background: #1e293b; color: #cbd5e1; border: 1px solid #334155; }
+  .btn-ghost:hover { background: #334155; color: #ffffff; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div>
+      <div class="badge">Actualización Obligatoria · v${safeVersion}</div>
+      <h1 id="title">Descargando nueva versión de TECNOVA</h1>
+      <p class="sub" id="subtitle">El programa permanecerá bloqueado hasta completar la descarga e instalar la actualización.</p>
+
+      <div class="progress-card">
+        <div class="row">
+          <span class="status" id="status">Iniciando descarga...</span>
+          <span class="pct" id="pct">0%</span>
+        </div>
+        <div class="track"><div class="fill" id="fill"></div></div>
+        <div class="meta">
+          <span id="bytes">0.0 MB / -- MB</span>
+          <span id="speed"></span>
+        </div>
+      </div>
+
+      <div class="error-box" id="errorBox"></div>
+    </div>
+
+    <div class="actions" id="actions">
+      <button type="button" class="btn btn-ghost" id="btnQuit" onclick="window.location.hash='quit-' + Date.now()">Salir</button>
+      <button type="button" class="btn btn-primary" id="btnRetry" onclick="window.location.hash='retry-' + Date.now()">Reintentar descarga</button>
+      <button type="button" class="btn btn-primary" id="btnInstall" style="display:none" onclick="window.location.hash='install-' + Date.now()">Reiniciar e instalar</button>
+    </div>
+  </div>
+<script>
+  window.__setUpdateUi = function(payload) {
+    var pct = Math.max(0, Math.min(100, Number(payload.percent || 0)));
+    document.getElementById('pct').textContent = Math.round(pct) + '%';
+    document.getElementById('fill').style.width = pct.toFixed(1) + '%';
+    if (payload.status) document.getElementById('status').textContent = payload.status;
+    if (payload.bytesText) document.getElementById('bytes').textContent = payload.bytesText;
+    if (payload.speedText !== undefined) document.getElementById('speed').textContent = payload.speedText;
+    var errBox = document.getElementById('errorBox');
+    var actions = document.getElementById('actions');
+    var btnRetry = document.getElementById('btnRetry');
+    var btnQuit = document.getElementById('btnQuit');
+    var btnInstall = document.getElementById('btnInstall');
+    if (payload.state === 'error') {
+      errBox.style.display = 'block';
+      errBox.textContent = payload.error || 'No se pudo descargar la actualización. Verifica tu conexión a internet.';
+      actions.style.display = 'flex';
+      btnRetry.style.display = 'inline-block';
+      btnQuit.style.display = 'inline-block';
+      btnInstall.style.display = 'none';
+    } else if (payload.state === 'ready') {
+      errBox.style.display = 'none';
+      actions.style.display = 'flex';
+      btnRetry.style.display = 'none';
+      btnQuit.style.display = 'none';
+      btnInstall.style.display = 'inline-block';
+    } else {
+      errBox.style.display = 'none';
+      actions.style.display = 'none';
+    }
+  };
+</script>
+</body>
+</html>`;
+}
+
+function pushUpdateWindowState(payload) {
+  lastUpdateUiPayload = payload;
+  if (!updateWindow || updateWindow.isDestroyed()) return;
+  const serialized = JSON.stringify(payload);
+  void updateWindow.webContents
+    .executeJavaScript(`window.__setUpdateUi && window.__setUpdateUi(${serialized});`)
+    .catch(() => {
+      // ignore if window is closing
+    });
+}
+
+function destroyMandatoryUpdateWindow() {
+  if (updateWindow && !updateWindow.isDestroyed()) {
+    try {
+      updateWindow.setClosable(true);
+    } catch {
+      // ignore
+    }
+    updateWindow.destroy();
+  }
+  updateWindow = null;
+}
+
+function triggerQuitAndInstall() {
+  mandatoryUpdateActive = false;
+  updateDownloadStarted = false;
+  destroyMandatoryUpdateWindow();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setProgressBar(-1);
+    mainWindow.setEnabled(true);
+  }
+  autoUpdater.quitAndInstall(false, true);
+}
+
+function openMandatoryUpdateWindow(version) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  updateTargetVersion = String(version || updateTargetVersion || '');
+  mandatoryUpdateActive = true;
+
+  try {
+    mainWindow.setEnabled(false);
+    mainWindow.setProgressBar(0.02);
+  } catch {
+    // ignore
+  }
+
+  if (updateWindow && !updateWindow.isDestroyed()) {
+    updateWindow.focus();
+    return;
+  }
+
+  const iconPath = path.join(DIST_DIR, 'pwa-512x512.png');
+  updateWindow = new BrowserWindow({
+    width: 480,
+    height: 310,
+    parent: mainWindow,
+    modal: true,
+    closable: false,
+    minimizable: false,
+    maximizable: false,
+    resizable: false,
+    autoHideMenuBar: true,
+    title: 'Actualizando TECNOVA',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    backgroundColor: '#0f172a',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  updateWindow.setMenuBarVisibility(false);
+
+  updateWindow.webContents.on('did-finish-load', () => {
+    if (lastUpdateUiPayload) {
+      pushUpdateWindowState(lastUpdateUiPayload);
+    }
+  });
+
+  updateWindow.webContents.on('did-navigate-in-page', (_event, url) => {
+    const hash = (url.split('#')[1] || '').trim();
+    if (hash.startsWith('retry-')) {
+      if (!updateDownloadStarted && !updateReadyToInstall) {
+        updateDownloadStarted = true;
+        pushUpdateWindowState({
+          state: 'downloading',
+          percent: 0,
+          status: 'Reintentando descarga...',
+          bytesText: '0.0 MB / -- MB',
+          speedText: '',
+        });
+        void autoUpdater.downloadUpdate().catch(() => {
+          updateDownloadStarted = false;
+          void autoUpdater.checkForUpdates().catch((err) => {
+            pushUpdateWindowState({
+              state: 'error',
+              percent: 0,
+              status: 'Error al descargar',
+              error: err instanceof Error ? err.message : 'Error de red al descargar.',
+            });
+          });
+        });
+      }
+    } else if (hash.startsWith('quit-')) {
+      mandatoryUpdateActive = false;
+      destroyMandatoryUpdateWindow();
+      app.quit();
+    } else if (hash.startsWith('install-')) {
+      triggerQuitAndInstall();
+    }
+  });
+
+  updateWindow.on('close', (event) => {
+    if (mandatoryUpdateActive) {
+      event.preventDefault();
+    }
+  });
+
+  updateWindow.on('closed', () => {
+    updateWindow = null;
+  });
+
+  const html = buildMandatoryUpdateHtml(updateTargetVersion);
+  void updateWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+}
+
+autoUpdater.on('update-available', (info) => {
   if (!mainWindow || updatePromptOpen) return;
   updatePromptOpen = true;
-  try {
-    const result = await dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      title: 'Actualización disponible',
-      message: `Hay una nueva versión de TECNOVA (${info.version}).`,
-      detail:
-        '¿Deseas descargarla ahora? La instalación se completará al reiniciar la aplicación.',
-      buttons: ['Descargar actualización', 'Más tarde'],
-      defaultId: 0,
-      cancelId: 1,
-      noLink: true,
+  updateReadyToInstall = false;
+  openMandatoryUpdateWindow(info.version);
+
+  if (!updateDownloadStarted) {
+    updateDownloadStarted = true;
+    pushUpdateWindowState({
+      state: 'downloading',
+      percent: 0,
+      status: `Descargando v${info.version}...`,
+      bytesText: 'Preparando paquetes...',
+      speedText: '',
     });
-    if (result.response === 0) {
-      await autoUpdater.downloadUpdate();
-    }
-  } catch (error) {
-    console.error('No se pudo iniciar la descarga de la actualización:', error);
-  } finally {
-    updatePromptOpen = false;
+    void autoUpdater.downloadUpdate().catch((error) => {
+      updateDownloadStarted = false;
+      console.error('No se pudo iniciar la descarga de la actualización:', error);
+      pushUpdateWindowState({
+        state: 'error',
+        percent: 0,
+        status: 'Descarga interrumpida',
+        error: 'No se pudo iniciar la descarga. Revisa tu conexión a internet e intenta de nuevo.',
+      });
+    });
   }
+  updatePromptOpen = false;
 });
 
-autoUpdater.on('update-downloaded', async (info) => {
-  if (!mainWindow || updatePromptOpen) return;
-  updatePromptOpen = true;
-  try {
-    const result = await dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      title: 'Actualización lista',
-      message: `TECNOVA ${info.version} se descargó correctamente.`,
-      detail: 'Reinicia la aplicación para completar la instalación.',
-      buttons: ['Reiniciar ahora', 'Más tarde'],
-      defaultId: 0,
-      cancelId: 1,
-      noLink: true,
-    });
-    if (result.response === 0) {
-      autoUpdater.quitAndInstall(false, true);
-    }
-  } catch (error) {
-    console.error('No se pudo completar la instalación de la actualización:', error);
-  } finally {
-    updatePromptOpen = false;
+autoUpdater.on('download-progress', (progressObj) => {
+  if (!mandatoryUpdateActive) return;
+  const percent = Math.max(0, Math.min(100, Number(progressObj.percent || 0)));
+  const transferred = formatBytesToMb(progressObj.transferred);
+  const total = formatBytesToMb(progressObj.total);
+  const speedText = formatDownloadSpeed(progressObj.bytesPerSecond);
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setProgressBar(percent / 100);
   }
+  if (updateWindow && !updateWindow.isDestroyed()) {
+    updateWindow.setProgressBar(percent / 100);
+  }
+
+  pushUpdateWindowState({
+    state: 'downloading',
+    percent,
+    status: `Descargando v${updateTargetVersion}...`,
+    bytesText: `${transferred} / ${total}`,
+    speedText,
+  });
+});
+
+autoUpdater.on('update-downloaded', (info) => {
+  updateDownloadStarted = false;
+  updateReadyToInstall = true;
+  updateTargetVersion = String(info.version || updateTargetVersion || '');
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setProgressBar(1);
+  }
+  if (updateWindow && !updateWindow.isDestroyed()) {
+    updateWindow.setProgressBar(1);
+  }
+
+  pushUpdateWindowState({
+    state: 'ready',
+    percent: 100,
+    status: `v${updateTargetVersion} lista · Instalando y reiniciando...`,
+    bytesText: 'Descarga completada al 100%',
+    speedText: '',
+  });
+
+  setTimeout(() => {
+    triggerQuitAndInstall();
+  }, 900);
 });
 
 autoUpdater.on('error', (error) => {
   console.error('Error al comprobar o descargar actualizaciones:', error);
+  updateDownloadStarted = false;
+  if (mandatoryUpdateActive && updateWindow && !updateWindow.isDestroyed()) {
+    pushUpdateWindowState({
+      state: 'error',
+      percent: 0,
+      status: 'Error al descargar actualización',
+      error:
+        'No se pudo completar la descarga de la nueva versión. Verifica tu conexión a internet y pulsa Reintentar.',
+    });
+  }
 });
 
 function scheduleUpdateChecks() {
   if (!app.isPackaged || process.env.PORTABLE_EXECUTABLE_DIR) return;
   const checkForUpdates = () => {
+    if (updateDownloadStarted || updateReadyToInstall) return;
     void autoUpdater.checkForUpdates().catch((error) => {
       console.error('No se pudo comprobar si hay actualizaciones:', error);
     });
   };
-  setTimeout(checkForUpdates, 15000);
+  setTimeout(checkForUpdates, 1500);
   setInterval(checkForUpdates, 6 * 60 * 60 * 1000);
 }
 
@@ -1638,6 +1919,8 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', () => {
+    mandatoryUpdateActive = false;
+    destroyMandatoryUpdateWindow();
     if (activeAdbPath) {
       try {
         execFileSync(activeAdbPath, ['kill-server'], {
