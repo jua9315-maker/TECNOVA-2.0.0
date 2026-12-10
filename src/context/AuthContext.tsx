@@ -148,7 +148,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const clearSessionOnUnload = () => {
       void setSessionUid(null);
-      void signOutGoogleCloud();
     };
     window.addEventListener('beforeunload', clearSessionOnUnload);
 
@@ -226,7 +225,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfile(null);
     setActiveViewRole('staff');
     await setSessionUid(null);
-    await signOutGoogleCloud();
   };
 
   const actualRole: UserRole =

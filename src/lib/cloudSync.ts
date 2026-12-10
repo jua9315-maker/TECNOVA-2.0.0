@@ -23,7 +23,6 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
-  authPersistenceReady,
   db,
   googleProvider,
   handleFirestoreError,
@@ -156,8 +155,6 @@ const remoteDocRegistry = new Map<
 >();
 
 let initialized = false;
-let authObserverReady: Promise<void> = Promise.resolve();
-let authInitializationError: Error | null = null;
 let mirrorDeletionsReady = false;
 let flushingPromise: Promise<void> | null = null;
 let authSessionVersion = 0;
@@ -1348,34 +1345,13 @@ export function ensureCloudSyncInitialized(): void {
     });
   }
 
-  authObserverReady = authPersistenceReady
-    .then(async () => {
-      const freshLoginRequired =
-        typeof window !== 'undefined' &&
-        new URLSearchParams(window.location.search).get('fresh-login') === '1';
-      if (freshLoginRequired) {
-        await firebaseSignOut(auth);
-      }
-      onAuthStateChanged(auth, (fbUser) => {
-        void handleVerifiedFirebaseUser(fbUser);
-      });
-    })
-    .catch((err: unknown) => {
-      authInitializationError =
-        err instanceof Error
-          ? err
-          : new Error('No se pudo preparar la sesión de Google.');
-      emitState({
-        status: 'error',
-        errorMessage: authInitializationError.message,
-      });
-    });
+  onAuthStateChanged(auth, (fbUser) => {
+    void handleVerifiedFirebaseUser(fbUser);
+  });
 }
 
 export async function signInWithGoogleCloud(): Promise<CloudSyncState> {
   ensureCloudSyncInitialized();
-  await authObserverReady;
-  if (authInitializationError) throw authInitializationError;
   emitState({ status: 'connecting', errorMessage: null });
   try {
     const result = await signInWithPopup(auth, googleProvider);
@@ -1419,7 +1395,6 @@ export async function signInWithGoogleCloud(): Promise<CloudSyncState> {
 export async function signOutGoogleCloud(): Promise<void> {
   authSessionVersion += 1;
   clearCloudListeners();
-  await authPersistenceReady;
   await firebaseSignOut(auth);
   emitState({
     firebaseUser: null,
