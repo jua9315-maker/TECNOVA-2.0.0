@@ -39,6 +39,7 @@ import {
   deleteLocalDoc,
   exportDesktopDatabaseJson,
   exportSettingsBundleJson,
+  flushLocalStoreNotifications,
   generateLocalId,
   getLocalDoc,
   importDesktopDatabaseJson,
@@ -61,6 +62,8 @@ import {
   updateOwnDeveloperProfile,
   verifyAdministratorAuthorization,
   deleteLocalAccount,
+  type LocalStoreName,
+  type LocalStoreNotificationBatch,
   type ParsedSettingsBackup,
   type SettingsBackupSnapshot,
   type SettingsBundleKey,
@@ -164,7 +167,8 @@ export async function syncDailyReportForDate(
   uid: string,
   userName: string,
   closeDay = false,
-  notes = ''
+  notes = '',
+  notificationBatch?: LocalStoreNotificationBatch
 ): Promise<void> {
   const validSales = allSales.filter((s) => s.dateKey === dateKey && s.status === 'Completada');
 
@@ -231,7 +235,13 @@ export async function syncDailyReportForDate(
     storeId: STORE_ID,
   };
 
-  await saveLocalDoc('dailyReports', dateKey, payload, !existing);
+  await saveLocalDoc(
+    'dailyReports',
+    dateKey,
+    payload,
+    !existing,
+    notificationBatch
+  );
 }
 
 export async function reopenDailyCashRegister(params: {
@@ -469,96 +479,113 @@ export async function processPosSale(params: {
     storeId: STORE_ID,
   };
 
-  await saveLocalDoc('sales', saleId, newSaleData, true);
-
-  for (const line of cart) {
-    const freshProduct = (await getLocalDoc<Product>('products', line.product.id)) || line.product;
-    await saveLocalDoc(
-      'products',
-      line.product.id,
-      {
-        ...freshProduct,
-        stock: Math.max(0, freshProduct.stock - line.quantity),
-        updatedBy: uid,
-      },
-      false
-    );
-  }
-
+  const notificationBatch = new Set<LocalStoreName>();
   const createdWarranties: Warranty[] = [];
   const nowMs = Date.now();
-  for (const line of cart) {
-    const isPhoneOrImei =
-      line.product.category === 'Smartphones' || line.product.imeiRequired;
-    const effectiveMonths =
-      line.product.warrantyMonths > 0
-        ? line.product.warrantyMonths
-        : isPhoneOrImei
-          ? Math.max(1, defaultPhoneWarrantyMonths)
-          : 0;
 
-    if (effectiveMonths > 0) {
-      const warrantyId = generateLocalId('war');
-      const warrantyCode = sanitizeCode(
-        `GAR-${dateKey.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
-        40
+  try {
+    await saveLocalDoc('sales', saleId, newSaleData, true, notificationBatch);
+
+    for (const line of cart) {
+      const freshProduct =
+        (await getLocalDoc<Product>('products', line.product.id)) || line.product;
+      await saveLocalDoc(
+        'products',
+        line.product.id,
+        {
+          ...freshProduct,
+          stock: Math.max(0, freshProduct.stock - line.quantity),
+          updatedBy: uid,
+        },
+        false,
+        notificationBatch
       );
-      const warrantyPayload = {
-        warrantyCode,
-        saleId,
-        productId: line.product.id,
-        productName: clampString(line.product.name, 120),
-        imei: clampString(line.imei || 'N/A', BLUEPRINT_LIMITS.imeiMax),
-        customerName: clampString(
-          customerName || 'Cliente Mostrador',
-          BLUEPRINT_LIMITS.customerNameMax
-        ),
-        customerPhone: clampString(
-          customerPhone || 'Sin teléfono',
-          BLUEPRINT_LIMITS.customerPhoneMax
-        ),
-        purchaseDate: dateKey,
-        expiresDate: addMonthsToDateKey(dateKey, effectiveMonths),
-        warrantyMonths: effectiveMonths,
-        status: 'Vigente' as WarrantyStatus,
-        notes: clampString(
-          `Garantía automática emitida en venta ${saleNumber}.`,
-          500
-        ),
-        createdBy: uid,
-        storeId: STORE_ID,
-      };
-      await saveLocalDoc('warranties', warrantyId, warrantyPayload, true);
-      createdWarranties.push({
-        id: warrantyId,
-        ...warrantyPayload,
-        createdAt: makeTimestamp(nowMs),
-        updatedAt: makeTimestamp(nowMs),
-      });
     }
+
+    for (const line of cart) {
+      const isPhoneOrImei =
+        line.product.category === 'Smartphones' || line.product.imeiRequired;
+      const effectiveMonths =
+        line.product.warrantyMonths > 0
+          ? line.product.warrantyMonths
+          : isPhoneOrImei
+            ? Math.max(1, defaultPhoneWarrantyMonths)
+            : 0;
+
+      if (effectiveMonths > 0) {
+        const warrantyId = generateLocalId('war');
+        const warrantyCode = sanitizeCode(
+          `GAR-${dateKey.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
+          40
+        );
+        const warrantyPayload = {
+          warrantyCode,
+          saleId,
+          productId: line.product.id,
+          productName: clampString(line.product.name, 120),
+          imei: clampString(line.imei || 'N/A', BLUEPRINT_LIMITS.imeiMax),
+          customerName: clampString(
+            customerName || 'Cliente Mostrador',
+            BLUEPRINT_LIMITS.customerNameMax
+          ),
+          customerPhone: clampString(
+            customerPhone || 'Sin teléfono',
+            BLUEPRINT_LIMITS.customerPhoneMax
+          ),
+          purchaseDate: dateKey,
+          expiresDate: addMonthsToDateKey(dateKey, effectiveMonths),
+          warrantyMonths: effectiveMonths,
+          status: 'Vigente' as WarrantyStatus,
+          notes: clampString(
+            `Garantía automática emitida en venta ${saleNumber}.`,
+            500
+          ),
+          createdBy: uid,
+          storeId: STORE_ID,
+        };
+        await saveLocalDoc(
+          'warranties',
+          warrantyId,
+          warrantyPayload,
+          true,
+          notificationBatch
+        );
+        createdWarranties.push({
+          id: warrantyId,
+          ...warrantyPayload,
+          createdAt: makeTimestamp(nowMs),
+          updatedAt: makeTimestamp(nowMs),
+        });
+      }
+    }
+
+    const syntheticSale: Sale = {
+      id: saleId,
+      ...newSaleData,
+      createdAt: makeTimestamp(nowMs),
+      updatedAt: makeTimestamp(nowMs),
+    };
+    await syncDailyReportForDate(
+      dateKey,
+      [syntheticSale, ...existingSales],
+      existingRepairs,
+      uid,
+      sellerName,
+      false,
+      '',
+      notificationBatch
+    );
+
+    return {
+      saleId,
+      saleNumber,
+      warrantiesCreated: createdWarranties.length,
+      createdWarranties,
+      sale: syntheticSale,
+    };
+  } finally {
+    await flushLocalStoreNotifications(notificationBatch);
   }
-
-  const syntheticSale: Sale = {
-    id: saleId,
-    ...newSaleData,
-    createdAt: makeTimestamp(nowMs),
-    updatedAt: makeTimestamp(nowMs),
-  };
-  await syncDailyReportForDate(
-    dateKey,
-    [syntheticSale, ...existingSales],
-    existingRepairs,
-    uid,
-    sellerName
-  );
-
-  return {
-    saleId,
-    saleNumber,
-    warrantiesCreated: createdWarranties.length,
-    createdWarranties,
-    sale: syntheticSale,
-  };
 }
 
 export async function voidSaleByAdmin(saleId: string): Promise<void> {

@@ -45,6 +45,8 @@ export type LocalStoreName =
   | 'repairs'
   | 'dailyReports';
 
+export type LocalStoreNotificationBatch = Set<LocalStoreName>;
+
 export type CloudSyncStoreName = Exclude<LocalStoreName, 'accounts'>;
 
 export type CloudSettingKey =
@@ -445,6 +447,14 @@ async function notifyStore(
       // Ignore broadcast channel errors
     }
   }
+}
+
+export async function flushLocalStoreNotifications(
+  notificationBatch: LocalStoreNotificationBatch
+): Promise<void> {
+  const stores = Array.from(notificationBatch);
+  notificationBatch.clear();
+  await Promise.all(stores.map((storeName) => notifyStore(storeName)));
 }
 
 async function readHydratedStore(storeName: LocalStoreName): Promise<unknown[]> {
@@ -962,7 +972,8 @@ export async function saveLocalDoc<T extends Record<string, unknown>>(
   storeName: Exclude<LocalStoreName, 'accounts'>,
   docId: string,
   data: T,
-  isCreate: boolean
+  isCreate: boolean,
+  notificationBatch?: LocalStoreNotificationBatch
 ): Promise<void> {
   await ensureLocalDbReady();
   const existing = await getOneRaw<Record<string, unknown> & WithTimestamps>(
@@ -984,7 +995,11 @@ export async function saveLocalDoc<T extends Record<string, unknown>>(
     updatedAtMs: now,
   };
   await putOneRaw(storeName, payload);
-  await notifyStore(storeName);
+  if (notificationBatch) {
+    notificationBatch.add(storeName);
+  } else {
+    await notifyStore(storeName);
+  }
   emitLocalMutation({ kind: 'doc', storeName, docId, op: 'upsert' });
 }
 
