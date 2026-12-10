@@ -32,6 +32,7 @@ interface SavedMobileLink {
   pin: string;
   mode: 'pos' | 'inventory';
   bridgeOrigin: string;
+  httpsPort: number;
 }
 
 function readSavedMobileLink(): SavedMobileLink | null {
@@ -45,6 +46,13 @@ function readSavedMobileLink(): SavedMobileLink | null {
         mode: parsed.mode === 'inventory' ? 'inventory' : 'pos',
         bridgeOrigin:
           typeof parsed.bridgeOrigin === 'string' ? parsed.bridgeOrigin : '',
+        httpsPort:
+          typeof parsed.httpsPort === 'number' &&
+          Number.isInteger(parsed.httpsPort) &&
+          parsed.httpsPort > 0 &&
+          parsed.httpsPort <= 65535
+            ? parsed.httpsPort
+            : 41733,
       };
     }
   } catch {
@@ -92,6 +100,19 @@ export function MobileCompanionScanner({
       return readSavedMobileLink()?.mode || 'pos';
     } catch {
       return 'pos';
+    }
+  });
+  const [httpsPort] = useState<number>(() => {
+    try {
+      const queryPort = Number(
+        new URLSearchParams(window.location.search).get('httpsPort')
+      );
+      if (Number.isInteger(queryPort) && queryPort > 0 && queryPort <= 65535) {
+        return queryPort;
+      }
+      return readSavedMobileLink()?.httpsPort || 41733;
+    } catch {
+      return readSavedMobileLink()?.httpsPort || 41733;
     }
   });
   const [isUsbTransport] = useState<boolean>(() => {
@@ -165,9 +186,10 @@ export function MobileCompanionScanner({
         pin: pin.trim(),
         mode: targetMode,
         bridgeOrigin: window.location.origin,
+        httpsPort,
       });
     }
-  }, [targetMode, pin, preview]);
+  }, [targetMode, pin, preview, httpsPort]);
 
   useEffect(() => {
     pinRef.current = pin;
@@ -196,6 +218,7 @@ export function MobileCompanionScanner({
         pin: currentPin.trim(),
         mode: targetModeRef.current,
         bridgeOrigin: window.location.origin,
+        httpsPort,
       });
       setStatusMessage(
         isUsbTransport
@@ -212,7 +235,7 @@ export function MobileCompanionScanner({
       );
       return false;
     }
-  }, [preview, isUsbTransport]);
+  }, [preview, isUsbTransport, httpsPort]);
 
   useEffect(() => {
     if (preview) return;
@@ -348,7 +371,7 @@ export function MobileCompanionScanner({
       if (!window.isSecureContext) {
         setLiveCameraActive(false);
         setLiveCameraError(
-          'La cámara continua está bloqueada por el navegador porque esta conexión usa HTTP. Instala el certificado y abre la opción HTTPS, usa cable USB, o pulsa "Escanear Código con Cámara" para leer una fotografía.'
+          'La cámara en vivo requiere HTTPS. Instala y confía el certificado de TECNOVA, luego abre el enlace HTTPS. No necesitas Depuración USB para conectarte por Wi-Fi o Anclaje USB.'
         );
         return;
       }
@@ -475,6 +498,9 @@ export function MobileCompanionScanner({
       const scannedPin = (parsed.searchParams.get('pin') || '').trim();
       const scannedMode =
         parsed.searchParams.get('mode') === 'inventory' ? 'inventory' : 'pos';
+      const scannedHttpsPort = Number(
+        parsed.searchParams.get('httpsPort')
+      );
       if (!scannedPin) {
         setPairingError('El QR escaneado no contiene un PIN válido de TECNOVA PC.');
         return;
@@ -483,6 +509,12 @@ export function MobileCompanionScanner({
         pin: scannedPin,
         mode: scannedMode,
         bridgeOrigin: parsed.origin,
+        httpsPort:
+          Number.isInteger(scannedHttpsPort) &&
+          scannedHttpsPort > 0 &&
+          scannedHttpsPort <= 65535
+            ? scannedHttpsPort
+            : httpsPort,
       });
       if (parsed.origin === window.location.origin) {
         setTargetMode(scannedMode);
@@ -810,7 +842,8 @@ export function MobileCompanionScanner({
                     const params = new URLSearchParams(window.location.search);
                     params.set('mobile-scanner', '1');
                     params.set('transport', 'wifi');
-                    window.location.href = `https://${window.location.hostname}:41733/?${params.toString()}`;
+                    params.set('httpsPort', String(httpsPort));
+                    window.location.href = `https://${window.location.hostname}:${httpsPort}/?${params.toString()}`;
                   }}
                   className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white"
                 >
@@ -946,7 +979,7 @@ export function MobileCompanionScanner({
                   Pulsa <strong className="text-white">Instalar aplicación</strong> o <strong className="text-white">Agregar a pantalla principal</strong>.
                 </li>
                 <li>
-                  Para Wi-Fi abre primero el modo <strong className="text-white">Video Continuo (HTTPS)</strong> y acepta el certificado de TECNOVA. Para USB abre el enlace localhost generado por la PC.
+                  Para Wi-Fi o Anclaje USB, instala y confía el certificado de TECNOVA una vez, luego abre el enlace <strong className="text-white">HTTPS</strong>. No requiere Depuración USB.
                 </li>
               </ol>
             )}

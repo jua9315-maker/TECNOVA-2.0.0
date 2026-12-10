@@ -270,7 +270,7 @@ export function QrCodeImg({
 
 export function PhoneConnectionPanel({
   defaultMode = 'pos',
-  initialTransport = 'usb',
+  initialTransport = 'wifi',
 }: {
   defaultMode?: 'pos' | 'inventory';
   initialTransport?: 'usb' | 'wifi';
@@ -294,7 +294,7 @@ export function PhoneConnectionPanel({
   } | null>(null);
   const [copiedUsbUrl, setCopiedUsbUrl] = useState(false);
   const [selectedUrlIdx, setSelectedUrlIdx] = useState(0);
-  const [connectionProtocol, setConnectionProtocol] = useState<'http' | 'https'>('http');
+  const [connectionProtocol, setConnectionProtocol] = useState<'http' | 'https'>('https');
   const [customIp, setCustomIp] = useState('');
   const [useCustomIp, setUseCustomIp] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -364,20 +364,21 @@ export function PhoneConnectionPanel({
   const isCustomIpValid = /^\d{1,3}(\.\d{1,3}){3}$/.test(trimmedCustomIp);
   const effectiveIp =
     useCustomIp && isCustomIpValid ? trimmedCustomIp : selectedInterfaceIp;
+  const hasHttpsCertificateForIp = Boolean(lanInfo?.ips.includes(effectiveIp));
 
   const modeQuery = defaultMode === 'inventory' ? 'inventory' : 'pos';
   const activeHttpUrl =
     lanInfo && effectiveIp
-      ? `http://${effectiveIp}:${lanInfo.port}/?mobile-scanner=1&pin=${lanInfo.pin}&mode=${modeQuery}`
+      ? `http://${effectiveIp}:${lanInfo.port}/?mobile-scanner=1&pin=${lanInfo.pin}&mode=${modeQuery}&httpsPort=${lanInfo.httpsPort}`
       : '';
   const activeHttpsUrl =
-    lanInfo && effectiveIp
-      ? `https://${effectiveIp}:${lanInfo.httpsPort}/?mobile-scanner=1&pin=${lanInfo.pin}&mode=${modeQuery}`
+    lanInfo && effectiveIp && hasHttpsCertificateForIp
+      ? `https://${effectiveIp}:${lanInfo.httpsPort}/?mobile-scanner=1&pin=${lanInfo.pin}&mode=${modeQuery}&httpsPort=${lanInfo.httpsPort}`
       : '';
   const activeWifiUrl =
     connectionProtocol === 'http' ? activeHttpUrl : activeHttpsUrl;
   const activeCaUrl =
-    lanInfo && effectiveIp
+    lanInfo && effectiveIp && (connectionProtocol !== 'https' || hasHttpsCertificateForIp)
       ? `http://${effectiveIp}:${lanInfo.port}/api/lan-scanner/ca.cer`
       : '';
   const computedUsbUrl = lanInfo
@@ -555,7 +556,7 @@ export function PhoneConnectionPanel({
                 }`}
               >
                 <Usb className="w-3.5 h-3.5 text-blue-700" />
-                Por Cable USB (Sin Wi-Fi)
+                USB con Depuración (Android)
               </button>
               <button
                 type="button"
@@ -567,7 +568,7 @@ export function PhoneConnectionPanel({
                 }`}
               >
                 <Wifi className="w-3.5 h-3.5 text-slate-700" />
-                Por Wi-Fi / Red
+                Wi-Fi / Anclaje USB (sin depuración)
               </button>
             </div>
 
@@ -598,7 +599,10 @@ export function PhoneConnectionPanel({
                     <span>Escáner directo por Cable USB (Sin Wi-Fi ni Firewall)</span>
                   </div>
                   <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Crea un túnel seguro por cable hacia Android para abrir el escáner con{' '}
+                    Requiere Depuración USB en Android. Si no quieres activarla, cambia a Wi-Fi / Anclaje USB; esa opción no necesita depuración ni ADB.
+                  </p>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    El túnel directo abre el escáner con{' '}
                     <strong className="font-semibold text-slate-800">
                       cámara continua al instante
                     </strong>{' '}
@@ -730,8 +734,8 @@ export function PhoneConnectionPanel({
                 <strong className="font-semibold text-slate-700">
                   Compartir internet por USB (Anclaje USB)
                 </strong>{' '}
-                en el teléfono y elige esa interfaz USB en la pestaña{' '}
-                <strong className="font-semibold text-slate-700">Por Wi-Fi / Red</strong>.
+                en el teléfono y elige esa interfaz en{' '}
+                <strong className="font-semibold text-slate-700">Wi-Fi / Anclaje USB</strong>.
               </p>
             </div>
           ) : (
@@ -747,7 +751,7 @@ export function PhoneConnectionPanel({
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Conexión Directa (HTTP · Sin certificado)
+                    Escaneo por foto (HTTP · sin video continuo)
                   </button>
                   <button
                     type="button"
@@ -758,7 +762,7 @@ export function PhoneConnectionPanel({
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Video Continuo (HTTPS)
+                    Cámara en vivo (HTTPS seguro)
                   </button>
                 </div>
                 <span className="text-[11px] font-mono text-slate-500">
@@ -845,6 +849,14 @@ export function PhoneConnectionPanel({
                   Ingresa una IPv4 válida (ejemplo: 192.168.1.45).
                 </p>
               )}
+              {useCustomIp &&
+                connectionProtocol === 'https' &&
+                isCustomIpValid &&
+                !hasHttpsCertificateForIp && (
+                  <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
+                    El certificado HTTPS solo cubre las IP detectadas de esta PC. Selecciona una interfaz de la lista para evitar errores de certificado.
+                  </p>
+                )}
 
               {firewallFeedback && (
                 <div
@@ -864,7 +876,9 @@ export function PhoneConnectionPanel({
                     <QrCodeImg value={activeWifiUrl} size={156} />
                   ) : (
                     <div className="w-[156px] h-[156px] flex items-center justify-center text-xs text-slate-400 text-center px-2">
-                      Sin red Wi-Fi detectada
+                      {useCustomIp && connectionProtocol === 'https'
+                        ? 'La IP manual no está incluida en el certificado. Elige una interfaz detectada.'
+                        : 'Sin red local detectada'}
                     </div>
                   )}
                   <span className="text-[11px] font-mono font-semibold text-slate-700">
@@ -887,31 +901,31 @@ export function PhoneConnectionPanel({
 
                   {connectionProtocol === 'http' ? (
                     <ol className="text-xs text-slate-600 space-y-1 list-decimal list-inside">
-                      <li>Conecta la PC y el teléfono al mismo Wi-Fi (o activa Anclaje USB).</li>
-                      <li>Escanea este QR o abre el enlace HTTP en Chrome / Safari del teléfono.</li>
-                      <li>Toca el botón de cámara del teléfono para leer códigos al instante.</li>
-                      <li>No requiere instalar certificados; evita seleccionar redes Virtual / VPN arriba.</li>
+                      <li>Conecta la PC y el teléfono al mismo Wi-Fi o activa Anclaje USB.</li>
+                      <li>Escanea el QR con el teléfono y permite abrir el enlace HTTP.</li>
+                      <li>HTTP permite leer una foto o ingresar códigos manualmente, pero no video continuo.</li>
+                      <li>Para usar cámara en vivo, elige Cámara en vivo (HTTPS seguro).</li>
                     </ol>
                   ) : (
                     <ol className="text-xs text-slate-600 space-y-1 list-decimal list-inside">
-                      <li>Conecta la PC y el teléfono a la misma red Wi-Fi (o Anclaje USB).</li>
-                      <li>Instala y confía el certificado CA antes de abrir el QR HTTPS.</li>
-                      <li>Escanea el QR principal y concede permiso de cámara al navegador.</li>
-                      <li>Si el certificado falla en tu teléfono, cambia arriba a Conexión Directa (HTTP).</li>
+                      <li>Conecta ambos a la misma Wi-Fi o conecta el teléfono por cable y activa Anclaje USB; no actives Depuración USB.</li>
+                      <li>Escanea el QR del certificado de abajo, instálalo como CA y confía en él una sola vez.</li>
+                      <li>Antes de confiar, compara su huella SHA-256 con la que aparece en esta PC.</li>
+                      <li>Después escanea el QR principal y permite el acceso a la cámara.</li>
                     </ol>
                   )}
 
                   {connectionProtocol === 'https' && activeCaUrl && (
                     <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
                       <div className="shrink-0 rounded-md border border-amber-200 bg-white p-1.5">
-                        <QrCodeImg value={activeCaUrl} size={88} />
+                        <QrCodeImg value={activeCaUrl} size={128} />
                       </div>
                       <div className="min-w-0 flex-1 space-y-1">
                         <p className="text-[11px] font-semibold text-amber-950">
                           Certificado CA para HTTPS local
                         </p>
                         <p className="text-[10px] leading-relaxed text-amber-900">
-                          Escanea para descargarlo, instálalo como CA en Ajustes de Seguridad y confía solo en tu PC.
+                          Escanea desde el teléfono para descargarlo. Instálalo como CA en Ajustes de Seguridad; el sistema pedirá confirmación. Confía solo en el certificado de esta PC.
                         </p>
                         <p className="text-[9px] font-mono text-amber-950 break-all">
                           Huella SHA-256: {lanInfo.caFingerprint}
@@ -957,15 +971,13 @@ export function PhoneConnectionPanel({
                   )}
 
                   <p className="text-[11px] text-slate-500 leading-relaxed">
-                    ¿La IP sigue sin responder? Cambia arriba a{' '}
-                    <strong className="font-semibold text-slate-700">Por Cable USB (Sin Wi-Fi)</strong>,
-                    revisa que el Wi-Fi de Windows esté en red Privada o pulsa{' '}
+                    ¿La IP sigue sin responder? Revisa que la PC y el teléfono estén en la misma red, selecciona el adaptador correcto o pulsa{' '}
                     <strong className="font-semibold text-slate-700">Permitir en Firewall</strong>.
                   </p>
                   <p className="text-[11px] text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 leading-relaxed">
-                    Para descargar e instalar solo la app{' '}
+                    Para instalar solo la app{' '}
                     <strong className="font-semibold">Escáner POS</strong> en tu teléfono Android, abre el QR en modo{' '}
-                    <strong className="font-semibold">Video Continuo (HTTPS)</strong> o por cable USB y pulsa{' '}
+                    <strong className="font-semibold">Cámara en vivo (HTTPS seguro)</strong> o usa el túnel USB con Depuración y pulsa{' '}
                     <strong className="font-semibold">Instalar App</strong> para agregarla como aplicación PWA; no se descarga un APK tradicional.
                   </p>
                 </div>
@@ -1982,7 +1994,7 @@ export function ScannerModal({
           {scanMode === 'wifi' && (
             <PhoneConnectionPanel
               defaultMode={autoAddPos ? 'pos' : 'inventory'}
-              initialTransport="usb"
+              initialTransport="wifi"
             />
           )}
 
