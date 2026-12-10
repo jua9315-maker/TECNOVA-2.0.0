@@ -51,6 +51,7 @@ import {
   saveDeveloperSystemSettings,
   saveInstalledAppSettings,
   saveLocalDoc,
+  saveLocalDocsBatch,
   saveLoginPresentationSettings,
   savePosSettings,
   saveReceiptSettings,
@@ -62,6 +63,7 @@ import {
   updateOwnDeveloperProfile,
   verifyAdministratorAuthorization,
   deleteLocalAccount,
+  type LocalDocBatchWrite,
   type LocalStoreName,
   type LocalStoreNotificationBatch,
   type ParsedSettingsBackup,
@@ -160,16 +162,15 @@ export async function deleteProductById(productId: string): Promise<void> {
   await deleteLocalDoc('products', productId);
 }
 
-export async function syncDailyReportForDate(
+async function buildDailyReportRecord(
   dateKey: string,
   allSales: Sale[],
   allRepairs: RepairTicket[],
   uid: string,
   userName: string,
   closeDay = false,
-  notes = '',
-  notificationBatch?: LocalStoreNotificationBatch
-): Promise<void> {
+  notes = ''
+): Promise<{ record: Record<string, unknown>; isCreate: boolean }> {
   const validSales = allSales.filter((s) => s.dateKey === dateKey && s.status === 'Completada');
 
   let totalRevenue = 0;
@@ -217,7 +218,7 @@ export async function syncDailyReportForDate(
   const existingStatus = existing?.status || 'Abierto';
   const nextStatus = closeDay ? 'Cerrado' : existingStatus;
 
-  const payload = {
+  const record = {
     dateKey,
     totalSalesCount: validSales.length,
     totalRevenue: Number(totalRevenue.toFixed(2)),
@@ -235,11 +236,33 @@ export async function syncDailyReportForDate(
     storeId: STORE_ID,
   };
 
+  return { record, isCreate: !existing };
+}
+
+export async function syncDailyReportForDate(
+  dateKey: string,
+  allSales: Sale[],
+  allRepairs: RepairTicket[],
+  uid: string,
+  userName: string,
+  closeDay = false,
+  notes = '',
+  notificationBatch?: LocalStoreNotificationBatch
+): Promise<void> {
+  const { record, isCreate } = await buildDailyReportRecord(
+    dateKey,
+    allSales,
+    allRepairs,
+    uid,
+    userName,
+    closeDay,
+    notes
+  );
   await saveLocalDoc(
     'dailyReports',
     dateKey,
-    payload,
-    !existing,
+    record,
+    isCreate,
     notificationBatch
   );
 }
@@ -354,6 +377,7 @@ export async function processPosSale(params: {
   existingSales: Sale[];
   existingRepairs: RepairTicket[];
   defaultPhoneWarrantyMonths?: number;
+  allowNegativeStock?: boolean;
 }): Promise<{
   saleId: string;
   saleNumber: string;
@@ -376,7 +400,30 @@ export async function processPosSale(params: {
     existingSales,
     existingRepairs,
     defaultPhoneWarrantyMonths = 12,
+    allowNegativeStock = false,
   } = params;
+
+  if (cart.length === 0) {
+    throw new Error('Agrega al menos un producto antes de cobrar.');
+  }
+  if (cart.length > BLUEPRINT_LIMITS.maxSaleItems) {
+    throw new Error(
+      `Una venta puede incluir como máximo ${BLUEPRINT_LIMITS.maxSaleItems} productos diferentes.`
+    );
+  }
+  const missingImei = cart.find(
+    (line) =>
+      (line.product.imeiRequired || line.product.category === 'Smartphones') &&
+      !line.imei.trim()
+  );
+  if (missingImei) {
+    throw new Error(
+      `Captura el IMEI / serie de "${missingImei.product.name}" antes de cobrar.`
+    );
+  }
+  if (cart.some((line) => !Number.isInteger(line.quantity) || line.quantity < 1)) {
+    throw new Error('La cantidad de cada producto debe ser un número entero mayor que cero.');
+  }
 
   const dateKey = getTodayDateKey();
   const saleId = generateLocalId('sale');
@@ -385,7 +432,7 @@ export async function processPosSale(params: {
     40
   );
 
-  const items: SaleLineItem[] = cart.slice(0, BLUEPRINT_LIMITS.maxSaleItems).map((c) => ({
+  const items: SaleLineItem[] = cart.map((c) => ({
     productId: c.product.id,
     productName: clampString(c.product.name, 120),
     sku: sanitizeCode(c.product.sku, 40),
@@ -479,113 +526,126 @@ export async function processPosSale(params: {
     storeId: STORE_ID,
   };
 
-  const notificationBatch = new Set<LocalStoreName>();
   const createdWarranties: Warranty[] = [];
   const nowMs = Date.now();
+  const writes: LocalDocBatchWrite[] = [
+    { storeName: 'sales', docId: saleId, data: newSaleData },
+  ];
 
-  try {
-    await saveLocalDoc('sales', saleId, newSaleData, true, notificationBatch);
-
-    for (const line of cart) {
-      const freshProduct =
-        (await getLocalDoc<Product>('products', line.product.id)) || line.product;
-      await saveLocalDoc(
-        'products',
-        line.product.id,
-        {
-          ...freshProduct,
-          stock: Math.max(0, freshProduct.stock - line.quantity),
-          updatedBy: uid,
-        },
-        false,
-        notificationBatch
+  for (const line of cart) {
+    const freshProduct = await getLocalDoc<Product>('products', line.product.id);
+    if (!freshProduct || !freshProduct.active) {
+      throw new Error(
+        `"${line.product.name}" ya no está disponible en el inventario. Actualiza la lista antes de cobrar.`
       );
     }
-
-    for (const line of cart) {
-      const isPhoneOrImei =
-        line.product.category === 'Smartphones' || line.product.imeiRequired;
-      const effectiveMonths =
-        line.product.warrantyMonths > 0
-          ? line.product.warrantyMonths
-          : isPhoneOrImei
-            ? Math.max(1, defaultPhoneWarrantyMonths)
-            : 0;
-
-      if (effectiveMonths > 0) {
-        const warrantyId = generateLocalId('war');
-        const warrantyCode = sanitizeCode(
-          `GAR-${dateKey.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
-          40
-        );
-        const warrantyPayload = {
-          warrantyCode,
-          saleId,
-          productId: line.product.id,
-          productName: clampString(line.product.name, 120),
-          imei: clampString(line.imei || 'N/A', BLUEPRINT_LIMITS.imeiMax),
-          customerName: clampString(
-            customerName || 'Cliente Mostrador',
-            BLUEPRINT_LIMITS.customerNameMax
-          ),
-          customerPhone: clampString(
-            customerPhone || 'Sin teléfono',
-            BLUEPRINT_LIMITS.customerPhoneMax
-          ),
-          purchaseDate: dateKey,
-          expiresDate: addMonthsToDateKey(dateKey, effectiveMonths),
-          warrantyMonths: effectiveMonths,
-          status: 'Vigente' as WarrantyStatus,
-          notes: clampString(
-            `Garantía automática emitida en venta ${saleNumber}.`,
-            500
-          ),
-          createdBy: uid,
-          storeId: STORE_ID,
-        };
-        await saveLocalDoc(
-          'warranties',
-          warrantyId,
-          warrantyPayload,
-          true,
-          notificationBatch
-        );
-        createdWarranties.push({
-          id: warrantyId,
-          ...warrantyPayload,
-          createdAt: makeTimestamp(nowMs),
-          updatedAt: makeTimestamp(nowMs),
-        });
-      }
+    if (
+      freshProduct.salePrice !== line.product.salePrice ||
+      freshProduct.costPrice !== line.product.costPrice
+    ) {
+      throw new Error(
+        `El precio de "${freshProduct.name}" cambió mientras estaba en el carrito. Retíralo y agrégalo nuevamente antes de cobrar.`
+      );
     }
-
-    const syntheticSale: Sale = {
-      id: saleId,
-      ...newSaleData,
-      createdAt: makeTimestamp(nowMs),
-      updatedAt: makeTimestamp(nowMs),
-    };
-    await syncDailyReportForDate(
-      dateKey,
-      [syntheticSale, ...existingSales],
-      existingRepairs,
-      uid,
-      sellerName,
-      false,
-      '',
-      notificationBatch
-    );
-
-    return {
-      saleId,
-      saleNumber,
-      warrantiesCreated: createdWarranties.length,
-      createdWarranties,
-      sale: syntheticSale,
-    };
-  } finally {
-    await flushLocalStoreNotifications(notificationBatch);
+    if (!allowNegativeStock && freshProduct.stock < line.quantity) {
+      throw new Error(
+        `Existencia insuficiente de "${freshProduct.name}". Disponible: ${freshProduct.stock}.`
+      );
+    }
+    writes.push({
+      storeName: 'products',
+      docId: line.product.id,
+      data: {
+        ...freshProduct,
+        stock: freshProduct.stock - line.quantity,
+        updatedBy: uid,
+      },
+    });
   }
+
+  for (const line of cart) {
+    const isPhoneOrImei =
+      line.product.category === 'Smartphones' || line.product.imeiRequired;
+    const effectiveMonths =
+      line.product.warrantyMonths > 0
+        ? line.product.warrantyMonths
+        : isPhoneOrImei
+          ? Math.max(1, defaultPhoneWarrantyMonths)
+          : 0;
+
+    if (effectiveMonths > 0) {
+      const warrantyId = generateLocalId('war');
+      const warrantyCode = sanitizeCode(
+        `GAR-${dateKey.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
+        40
+      );
+      const warrantyPayload = {
+        warrantyCode,
+        saleId,
+        productId: line.product.id,
+        productName: clampString(line.product.name, 120),
+        imei: clampString(line.imei || 'N/A', BLUEPRINT_LIMITS.imeiMax),
+        customerName: clampString(
+          customerName || 'Cliente Mostrador',
+          BLUEPRINT_LIMITS.customerNameMax
+        ),
+        customerPhone: clampString(
+          customerPhone || 'Sin teléfono',
+          BLUEPRINT_LIMITS.customerPhoneMax
+        ),
+        purchaseDate: dateKey,
+        expiresDate: addMonthsToDateKey(dateKey, effectiveMonths),
+        warrantyMonths: effectiveMonths,
+        status: 'Vigente' as WarrantyStatus,
+        notes: clampString(
+          `Garantía automática emitida en venta ${saleNumber}.`,
+          500
+        ),
+        createdBy: uid,
+        storeId: STORE_ID,
+      };
+      writes.push({
+        storeName: 'warranties',
+        docId: warrantyId,
+        data: warrantyPayload,
+      });
+      createdWarranties.push({
+        id: warrantyId,
+        ...warrantyPayload,
+        createdAt: makeTimestamp(nowMs),
+        updatedAt: makeTimestamp(nowMs),
+      });
+    }
+  }
+
+  const syntheticSale: Sale = {
+    id: saleId,
+    ...newSaleData,
+    createdAt: makeTimestamp(nowMs),
+    updatedAt: makeTimestamp(nowMs),
+  };
+  const dailyReport = await buildDailyReportRecord(
+    dateKey,
+    [syntheticSale, ...existingSales],
+    existingRepairs,
+    uid,
+    sellerName
+  );
+  writes.push({
+    storeName: 'dailyReports',
+    docId: dateKey,
+    data: dailyReport.record,
+  });
+
+  await saveLocalDocsBatch(writes);
+
+  return {
+    saleId,
+    saleNumber,
+    warrantiesCreated: createdWarranties.length,
+    createdWarranties,
+    sale: syntheticSale,
+  };
 }
 
 export async function voidSaleByAdmin(saleId: string): Promise<void> {

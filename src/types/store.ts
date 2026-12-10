@@ -592,6 +592,7 @@ export function getCurrencyOption(code?: AppCurrencyCode | string): AppCurrencyO
 export interface AppAppearanceSettings {
   appName: string;
   shortName: string;
+  themeMode: 'light' | 'dark';
   logoDataUrl: string;
   showLogoInSidebar: boolean;
   fontStyle: LoginFontStyle;
@@ -609,6 +610,7 @@ export interface AppAppearanceSettings {
 export const DEFAULT_APP_APPEARANCE_SETTINGS: AppAppearanceSettings = {
   appName: 'TECNOVA',
   shortName: 'TECNOVA',
+  themeMode: 'light',
   logoDataUrl: '',
   showLogoInSidebar: true,
   fontStyle: 'modern',

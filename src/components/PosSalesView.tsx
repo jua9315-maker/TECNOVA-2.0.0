@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Ban,
@@ -49,11 +49,9 @@ import { subscribeCustomProductCategories } from '../lib/localDb';
 import {
   BarcodeCaptureModal,
   extractCodeToken,
-  getLanBridgeBaseUrl,
   QrCodeImg,
 } from './BarcodeQrToolkit';
 import {
-  detectUsbPhonesFromBridge,
   extractImeiToken,
   isValidImei15,
   UsbPhoneImeiModal,
@@ -208,6 +206,7 @@ export function PosSalesView({
     posSettings.taxMode || 'included'
   );
   const [submitting, setSubmitting] = useState(false);
+  const checkoutLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [completedReceipt, setCompletedReceipt] = useState<{
     sale: Sale;
@@ -220,9 +219,6 @@ export function PosSalesView({
     sale: Sale;
   } | null>(null);
   const [customCategories, setCustomCategories] = useState<string[]>([]);
-  const [usbBridgeAvailable] = useState<boolean>(() =>
-    Boolean(getLanBridgeBaseUrl())
-  );
   const [usbModalTargetId, setUsbModalTargetId] = useState<string | null>(null);
   const [cameraImeiTargetId, setCameraImeiTargetId] = useState<string | null>(null);
   const [usbAutoBanner, setUsbAutoBanner] = useState<{
@@ -408,79 +404,6 @@ export function PosSalesView({
     return prioritized.length > 0 ? prioritized : active;
   }, [products, allowNegativeStock]);
 
-  useEffect(() => {
-    if (!usbBridgeAvailable || subTab !== 'pos' || !pendingImeiCartItem) {
-      return;
-    }
-    let cancelled = false;
-
-    const probeUsb = async () => {
-      const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 3200);
-      try {
-        const report = await detectUsbPhonesFromBridge(controller.signal);
-        if (cancelled || !report?.devices) return;
-
-        const usedImeis = new Set(
-          cart.map((c) => c.imei.trim()).filter(Boolean)
-        );
-        const ready = report.devices.find(
-          (d) => d.imei && !usedImeis.has(d.imei)
-        );
-        if (ready) {
-          setCart((prev) =>
-            prev.map((item) =>
-              item.product.id === pendingImeiCartItem.product.id &&
-              !item.imei.trim()
-                ? { ...item, imei: ready.imei.slice(0, 40) }
-                : item
-            )
-          );
-          if (posSettings.playSoundFeedback) {
-            playPosBeep('add');
-          }
-          setUsbAutoBanner({
-            kind: 'ok',
-            message: `IMEI ${ready.imei} detectado por USB (${ready.name}) y agregado a ${pendingImeiCartItem.product.name}.`,
-            device: ready,
-            targetProductId: pendingImeiCartItem.product.id,
-          });
-          return;
-        }
-
-        const connectedPending = report.devices.find((d) => !d.imei);
-        if (connectedPending) {
-          setUsbAutoBanner({
-            kind: 'info',
-            message: `${connectedPending.name}: ${connectedPending.statusMessage}`,
-            device: connectedPending,
-            targetProductId: pendingImeiCartItem.product.id,
-          });
-        }
-      } catch {
-        // Ignore transient polling abort/errors
-      } finally {
-        window.clearTimeout(timeout);
-      }
-    };
-
-    void probeUsb();
-    const interval = window.setInterval(() => {
-      void probeUsb();
-    }, 3500);
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-    };
-  }, [
-    usbBridgeAvailable,
-    subTab,
-    pendingImeiCartItem,
-    cart,
-    posSettings.playSoundFeedback,
-  ]);
-
   const availableCategories = useMemo(() => {
     const base = [...PRODUCT_CATEGORIES] as string[];
     const seen = new Set(base.map((c) => c.toLowerCase()));
@@ -600,7 +523,7 @@ export function PosSalesView({
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (cart.length === 0) return;
+    if (checkoutLockRef.current || cart.length === 0) return;
 
     if (posSettings.requireCustomerInfo && !customerName.trim()) {
       setError('Captura el nombre del cliente antes de cobrar.');
@@ -630,7 +553,9 @@ export function PosSalesView({
     }
 
     const missingImei = cart.find(
-      (c) => c.product.imeiRequired && !c.imei.trim()
+      (c) =>
+        (c.product.imeiRequired || c.product.category === 'Smartphones') &&
+        !c.imei.trim()
     );
     if (missingImei) {
       setError(
@@ -643,6 +568,7 @@ export function PosSalesView({
       (c) => c.product.category === 'Smartphones' || c.product.imeiRequired
     );
 
+    checkoutLockRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -665,6 +591,7 @@ export function PosSalesView({
         existingRepairs: repairs,
         defaultPhoneWarrantyMonths:
           developerSettings.defaultPhoneWarrantyMonths || 12,
+        allowNegativeStock,
       });
 
       if (posSettings.playSoundFeedback) {
@@ -697,6 +624,7 @@ export function PosSalesView({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al registrar la venta.');
     } finally {
+      checkoutLockRef.current = false;
       setSubmitting(false);
     }
   };

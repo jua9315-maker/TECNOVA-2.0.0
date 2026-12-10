@@ -562,7 +562,7 @@ export function TeamManagementView({
             <p className="text-xs text-slate-600 leading-relaxed max-w-3xl">
               {cloudState.authorized
                 ? `Conectado con ${cloudState.email}. Todos tus inventarios, ventas, garantías, reparaciones, reportes diarios y configuraciones se comparten automáticamente en tiempo real con tus demás computadoras.`
-                : 'Conecta tu cuenta de Google en esta computadora y en las demás PCs de tu tienda para compartir automáticamente inventarios, ventas, garantías, reparaciones y reportes diarios en tiempo real.'}
+                : 'Conecta la misma cuenta de Google en esta computadora y en las demás PCs de tu tienda para compartir inventarios, ventas, garantías, reparaciones, reportes y configuraciones del negocio en tiempo real.'}
             </p>
             {cloudState.errorMessage && (
               <p className="text-xs text-red-600 font-medium pt-1">

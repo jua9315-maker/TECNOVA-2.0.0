@@ -270,13 +270,8 @@ export function PhoneConnectionPanel({
     };
 
     void loadInfo(true);
-    const interval = setInterval(() => {
-      void loadInfo(false);
-    }, 3000);
-
     return () => {
       cancelled = true;
-      clearInterval(interval);
     };
   }, [lanBridgeUrl, reloadTick]);
 

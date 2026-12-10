@@ -47,6 +47,12 @@ export type LocalStoreName =
 
 export type LocalStoreNotificationBatch = Set<LocalStoreName>;
 
+export interface LocalDocBatchWrite {
+  storeName: Exclude<LocalStoreName, 'accounts'>;
+  docId: string;
+  data: Record<string, unknown>;
+}
+
 export type CloudSyncStoreName = Exclude<LocalStoreName, 'accounts'>;
 
 export type CloudSettingKey =
@@ -268,7 +274,7 @@ function saveFallbackMemory(): void {
   try {
     localStorage.setItem(MEMORY_FALLBACK_KEY, JSON.stringify(memoryMirror));
   } catch {
-    // Ignore storage quota error
+    throw new Error('No se pudo guardar la base de datos local en este dispositivo.');
   }
 }
 
@@ -358,18 +364,27 @@ async function putOneRaw<T extends Record<string, unknown>>(
     const keyField =
       storeName === 'accounts' ? 'uid' : storeName === 'meta' ? 'key' : 'id';
     const key = String(clean[keyField]);
+    const previous = mem[storeName][key];
     mem[storeName][key] = clean;
-    saveFallbackMemory();
+    try {
+      saveFallbackMemory();
+    } catch (error) {
+      if (previous) mem[storeName][key] = previous;
+      else delete mem[storeName][key];
+      throw error;
+    }
     return;
   }
 
   return new Promise((resolve, reject) => {
     try {
       const tx = db.transaction(storeName, 'readwrite');
-      const store = tx.objectStore(storeName);
-      const req = store.put(clean);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      tx.objectStore(storeName).put(clean);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () =>
+        reject(tx.error || new Error('No se pudo completar el guardado local.'));
+      tx.onerror = () =>
+        reject(tx.error || new Error('No se pudo completar el guardado local.'));
     } catch (err) {
       reject(err);
     }
@@ -383,18 +398,26 @@ async function deleteOneRaw(
   const db = await openIndexedDb();
   if (!db) {
     const mem = loadFallbackMemory();
+    const previous = mem[storeName][key];
     delete mem[storeName][key];
-    saveFallbackMemory();
+    try {
+      saveFallbackMemory();
+    } catch (error) {
+      if (previous) mem[storeName][key] = previous;
+      throw error;
+    }
     return;
   }
 
   return new Promise((resolve, reject) => {
     try {
       const tx = db.transaction(storeName, 'readwrite');
-      const store = tx.objectStore(storeName);
-      const req = store.delete(key);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      tx.objectStore(storeName).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () =>
+        reject(tx.error || new Error('No se pudo completar el borrado local.'));
+      tx.onerror = () =>
+        reject(tx.error || new Error('No se pudo completar el borrado local.'));
     } catch (err) {
       reject(err);
     }
@@ -995,12 +1018,110 @@ export async function saveLocalDoc<T extends Record<string, unknown>>(
     updatedAtMs: now,
   };
   await putOneRaw(storeName, payload);
+  emitLocalMutation({ kind: 'doc', storeName, docId, op: 'upsert' });
   if (notificationBatch) {
     notificationBatch.add(storeName);
   } else {
-    await notifyStore(storeName);
+    try {
+      await notifyStore(storeName);
+    } catch (error) {
+      console.error(`El registro se guardó, pero no se actualizó la vista de ${storeName}:`, error);
+    }
   }
-  emitLocalMutation({ kind: 'doc', storeName, docId, op: 'upsert' });
+}
+
+export async function saveLocalDocsBatch(
+  writes: LocalDocBatchWrite[]
+): Promise<void> {
+  if (writes.length === 0) return;
+  await ensureLocalDbReady();
+
+  const writeKeys = writes.map((write) => `${write.storeName}:${write.docId}`);
+  if (new Set(writeKeys).size !== writeKeys.length) {
+    throw new Error('La operación contiene registros locales duplicados.');
+  }
+
+  const db = await openIndexedDb();
+  const updatedAtMs = Date.now();
+  const prepared = await Promise.all(
+    writes.map(async (write) => {
+      const existing = await getOneRaw<Record<string, unknown> & WithTimestamps>(
+        write.storeName,
+        write.docId
+      );
+      const createdAtMs =
+        typeof existing?.createdAtMs === 'number'
+          ? existing.createdAtMs
+          : updatedAtMs;
+      return {
+        ...write,
+        record: {
+          ...stripNonCloneable(write.data),
+          id: write.docId,
+          createdAtMs,
+          updatedAtMs,
+        },
+      };
+    })
+  );
+
+  if (!db) {
+    const mem = loadFallbackMemory();
+    const previous = prepared.map(({ storeName, docId }) => ({
+      storeName,
+      docId,
+      record: mem[storeName][docId],
+    }));
+    for (const write of prepared) {
+      mem[write.storeName][write.docId] = write.record;
+    }
+    try {
+      saveFallbackMemory();
+    } catch (error) {
+      for (const item of previous) {
+        if (item.record) mem[item.storeName][item.docId] = item.record;
+        else delete mem[item.storeName][item.docId];
+      }
+      throw error;
+    }
+  } else {
+    const storeNames = [...new Set(prepared.map((write) => write.storeName))];
+    await new Promise<void>((resolve, reject) => {
+      try {
+        const tx = db.transaction(storeNames, 'readwrite');
+        for (const write of prepared) {
+          tx.objectStore(write.storeName).put(write.record);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onabort = () =>
+          reject(tx.error || new Error('No se pudo completar el guardado de la operación.'));
+        tx.onerror = () =>
+          reject(tx.error || new Error('No se pudo completar el guardado de la operación.'));
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }
+
+  for (const write of prepared) {
+    emitLocalMutation({
+      kind: 'doc',
+      storeName: write.storeName,
+      docId: write.docId,
+      op: 'upsert',
+    });
+  }
+
+  const changedStores = [...new Set(prepared.map((write) => write.storeName))];
+  await Promise.all(
+    changedStores.map(async (storeName) => {
+      try {
+        await notifyStore(storeName);
+      } catch (error) {
+        console.error(`No se pudo actualizar la vista local de ${storeName}:`, error);
+      }
+    })
+  );
 }
 
 export async function getLocalDoc<T>(
@@ -1022,8 +1143,12 @@ export async function deleteLocalDoc(
 ): Promise<void> {
   await ensureLocalDbReady();
   await deleteOneRaw(storeName, docId);
-  await notifyStore(storeName);
   emitLocalMutation({ kind: 'doc', storeName, docId, op: 'delete' });
+  try {
+    await notifyStore(storeName);
+  } catch (error) {
+    console.error(`El registro se borró, pero no se actualizó la vista de ${storeName}:`, error);
+  }
 }
 
 export async function getReceiptSettings(): Promise<ReceiptSettings> {
@@ -1140,8 +1265,11 @@ export async function getAppAppearanceSettings(): Promise<AppAppearanceSettings>
     'meta',
     'app_appearance_settings'
   );
-  if (!row?.value) return { ...DEFAULT_APP_APPEARANCE_SETTINGS };
-  return { ...DEFAULT_APP_APPEARANCE_SETTINGS, ...row.value };
+  return {
+    ...DEFAULT_APP_APPEARANCE_SETTINGS,
+    ...row?.value,
+    themeMode: readStoredThemeMode(),
+  };
 }
 
 async function notifyAppAppearanceSettings(broadcastChange = true): Promise<void> {
@@ -1165,6 +1293,10 @@ export async function saveAppAppearanceSettings(
   const normalized: AppAppearanceSettings = {
     ...DEFAULT_APP_APPEARANCE_SETTINGS,
     ...settings,
+    themeMode:
+      settings.themeMode === 'dark' || settings.themeMode === 'light'
+        ? settings.themeMode
+        : readStoredThemeMode(),
     surfaceOpacityPercent: Math.round(
       Math.max(35, Math.min(100, settings.surfaceOpacityPercent ?? DEFAULT_APP_APPEARANCE_SETTINGS.surfaceOpacityPercent))
     ),
@@ -1991,6 +2123,11 @@ function applyThemeModeChange(nextTheme: 'light' | 'dark'): void {
   }
 }
 
+export function saveThemeMode(nextTheme: 'light' | 'dark'): void {
+  applyThemeModeChange(nextTheme);
+  emitLocalMutation({ kind: 'setting', settingKey: 'app_appearance_settings' });
+}
+
 export async function exportSettingsBundleJson(
   selectedKeys: SettingsBundleKey[] = ALL_SETTINGS_BUNDLE_KEYS,
   themeMode?: 'light' | 'dark'
@@ -2188,10 +2325,16 @@ export async function restoreSettingsFromParsedBackup(
   const wants = new Set<SettingsBundleKey>(selectedKeys);
 
   if (wants.has('appAppearance') && parsed.appAppearanceSettings) {
-    await saveAppAppearanceSettings(parsed.appAppearanceSettings);
     if (parsed.themeMode === 'dark' || parsed.themeMode === 'light') {
       applyThemeModeChange(parsed.themeMode);
     }
+    await saveAppAppearanceSettings({
+      ...parsed.appAppearanceSettings,
+      themeMode:
+        parsed.themeMode === 'dark' || parsed.themeMode === 'light'
+          ? parsed.themeMode
+          : readStoredThemeMode(),
+    });
     appliedKeys.push('appAppearance');
   }
 
@@ -2279,8 +2422,8 @@ export async function resetSettingsToFactoryDefaults(
   const wants = new Set<SettingsBundleKey>(selectedKeys);
 
   if (wants.has('appAppearance')) {
-    await saveAppAppearanceSettings({ ...DEFAULT_APP_APPEARANCE_SETTINGS });
     applyThemeModeChange('light');
+    await saveAppAppearanceSettings({ ...DEFAULT_APP_APPEARANCE_SETTINGS });
     resetKeys.push('appAppearance');
   }
 
@@ -2475,6 +2618,12 @@ export async function applyCloudSettingSilent(
   }
 
   await putOneRaw('meta', { key: settingKey, value: incomingObj });
+  if (
+    settingKey === 'app_appearance_settings' &&
+    (incomingObj.themeMode === 'dark' || incomingObj.themeMode === 'light')
+  ) {
+    applyThemeModeChange(incomingObj.themeMode);
+  }
   if (settingKey === 'receipt_settings') await notifyReceiptSettings(true);
   else if (settingKey === 'login_presentation_settings') await notifyLoginPresentationSettings(true);
   else if (settingKey === 'app_appearance_settings') await notifyAppAppearanceSettings(true);

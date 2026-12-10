@@ -228,14 +228,9 @@ export function UsbPhoneImeiModal({
     if (!isOpen) return;
     setError(null);
     setManualFallbackImei('');
-    if (bridgeAvailable) {
-      void runScan();
-      const timer = setInterval(() => {
-        void runScan();
-      }, 4000);
-      return () => clearInterval(timer);
-    }
-  }, [isOpen, bridgeAvailable, runScan]);
+    setReport(null);
+    setWebSerialDevices([]);
+  }, [isOpen]);
 
   const devices = useMemo(() => {
     const list = [...(report?.devices || []), ...webSerialDevices];

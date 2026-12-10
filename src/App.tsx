@@ -54,6 +54,7 @@ import {
   subscribeReceiptSettings,
   subscribeVisualCustomizationSettings,
   subscribeWarrantySheetSettings,
+  saveThemeMode,
 } from './lib/localDb';
 import {
   adjustProductStock,
@@ -272,7 +273,10 @@ function WorkspaceApp() {
   useEffect(() => {
     const unsubLoginPresentation =
       subscribeLoginPresentationSettings(setLoginPresentation);
-    const unsubAppAppearance = subscribeAppAppearanceSettings(setAppAppearance);
+    const unsubAppAppearance = subscribeAppAppearanceSettings((settings) => {
+      setAppAppearance(settings);
+      setThemeMode(settings.themeMode);
+    });
     const unsubVisualCustomization =
       subscribeVisualCustomizationSettings(setVisualCustomization);
     const unsubInstalledApp = subscribeInstalledAppSettings(setInstalledApp);
@@ -1092,7 +1096,7 @@ function WorkspaceApp() {
                   <button
                     type="button"
                     onClick={() =>
-                      setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))
+                      saveThemeMode(themeMode === 'dark' ? 'light' : 'dark')
                     }
                     className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
                       isSidebarDark
@@ -1576,7 +1580,7 @@ function WorkspaceApp() {
                     Sincronización Multi-Computadora
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Comparte inventarios, ventas, reparaciones y reportes en tiempo real.
+                    Comparte inventario, ventas, reportes y configuraciones del negocio.
                   </p>
                 </div>
               </div>
@@ -1680,7 +1684,7 @@ function WorkspaceApp() {
               <div className="space-y-3">
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 space-y-1.5">
                   <p>
-                    Conecta tu cuenta de Google para subir tu inventario y reportes actuales a la nube y mantener sincronizadas todas las computadoras de tu negocio.
+                    Conecta la misma cuenta de Google autorizada en todas las computadoras para compartir inventario, ventas, reportes y configuraciones del negocio.
                   </p>
                   <p className="text-[11px] text-slate-500">
                     Si otra computadora usa otra cuenta Gmail, primero autorízala desde «Equipo y Roles».

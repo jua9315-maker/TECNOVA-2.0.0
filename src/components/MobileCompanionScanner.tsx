@@ -240,12 +240,6 @@ export function MobileCompanionScanner({
   useEffect(() => {
     if (preview) return;
     void verifyConnection(pin);
-    const timer = setInterval(() => {
-      if (pinRef.current.trim()) {
-        void verifyConnection(pinRef.current);
-      }
-    }, 12000);
-    return () => clearInterval(timer);
   }, [pin, preview, verifyConnection]);
 
   const sendCodeToPc = useCallback(async (rawCode: string, fromLiveCamera = false) => {

@@ -111,8 +111,10 @@ export function InventoryView({
   const [labelProduct, setLabelProduct] = useState<Product | null>(null);
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
   const [saving, setSaving] = useState(false);
+  const saveLockRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [inventoryNotice, setInventoryNotice] = useState<string | null>(null);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
 
   // Custom categories state
   const [customCategories, setCustomCategories] = useState<string[]>([]);
@@ -336,12 +338,15 @@ export function InventoryView({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveLockRef.current) return;
     if (!form.name.trim() || !form.brand.trim() || !form.model.trim()) {
       setFormError('Completa el nombre, marca y modelo del producto.');
       return;
     }
+    saveLockRef.current = true;
     setSaving(true);
     setFormError(null);
+    setInventoryError(null);
     try {
       const qrPrefix = developerSettings.qrCodePrefix || 'TECNOVA';
       const nextForm: ProductInput = {
@@ -353,6 +358,7 @@ export function InventoryView({
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'No se pudo guardar el producto.');
     } finally {
+      saveLockRef.current = false;
       setSaving(false);
     }
   };
@@ -381,8 +387,17 @@ export function InventoryView({
 
   const handleDelete = async (product: Product) => {
     if (viewRole !== 'admin') return;
-    await deleteProductById(product.id);
-    if (detailProduct?.id === product.id) setDetailProduct(null);
+    setInventoryError(null);
+    try {
+      await deleteProductById(product.id);
+      if (detailProduct?.id === product.id) setDetailProduct(null);
+    } catch (err) {
+      setInventoryError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo eliminar el producto. Inténtalo nuevamente.'
+      );
+    }
   };
 
   const isAdmin = viewRole === 'admin';
@@ -544,6 +559,15 @@ export function InventoryView({
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+      {inventoryError && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-center gap-2 text-xs text-red-800"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{inventoryError}</span>
         </div>
       )}
 
