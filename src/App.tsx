@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -28,29 +28,15 @@ import {
   AdminDashboard,
   StaffDashboard,
 } from './components/RoleDashboards';
-import { InventoryView } from './components/InventoryView';
-import { PosSalesView } from './components/PosSalesView';
-import { SalesHistoryView } from './components/SalesHistoryView';
-import { WarrantiesView } from './components/WarrantiesView';
-import { RepairsView } from './components/RepairsView';
-import { DailyReportsView } from './components/DailyReportsView';
-import { TeamManagementView } from './components/TeamManagementView';
-import {
-  SettingsWorkspaceView,
-  type SettingsSection,
-} from './components/SettingsWorkspaceView';
 import {
   extractCodeToken,
   getLanBridgeBaseUrl,
   isMobileOrTouchDevice,
   playScannerBeep,
-  ScannerModal,
-  type ScannerContextMode,
-} from './components/BarcodeQrToolkit';
-import {
-  extractImeiToken,
-  isValidImei15,
-} from './components/UsbPhoneImeiModal';
+} from './components/scannerUtils';
+import type { ScannerContextMode } from './components/scannerUtils';
+import { extractImeiToken, isValidImei15 } from './components/imeiUtils';
+import type { SettingsSection } from './components/SettingsWorkspaceView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   VisualPatchApplier,
@@ -113,6 +99,52 @@ import {
   type Warranty,
   type WarrantySheetSettings,
 } from './types/store';
+
+const InventoryView = lazy(() =>
+  import('./components/InventoryView').then((module) => ({
+    default: module.InventoryView,
+  }))
+);
+const PosSalesView = lazy(() =>
+  import('./components/PosSalesView').then((module) => ({
+    default: module.PosSalesView,
+  }))
+);
+const SalesHistoryView = lazy(() =>
+  import('./components/SalesHistoryView').then((module) => ({
+    default: module.SalesHistoryView,
+  }))
+);
+const WarrantiesView = lazy(() =>
+  import('./components/WarrantiesView').then((module) => ({
+    default: module.WarrantiesView,
+  }))
+);
+const RepairsView = lazy(() =>
+  import('./components/RepairsView').then((module) => ({
+    default: module.RepairsView,
+  }))
+);
+const DailyReportsView = lazy(() =>
+  import('./components/DailyReportsView').then((module) => ({
+    default: module.DailyReportsView,
+  }))
+);
+const TeamManagementView = lazy(() =>
+  import('./components/TeamManagementView').then((module) => ({
+    default: module.TeamManagementView,
+  }))
+);
+const SettingsWorkspaceView = lazy(() =>
+  import('./components/SettingsWorkspaceView').then((module) => ({
+    default: module.SettingsWorkspaceView,
+  }))
+);
+const ScannerModal = lazy(() =>
+  import('./components/BarcodeQrToolkit').then((module) => ({
+    default: module.ScannerModal,
+  }))
+);
 
 const TAB_LABELS: Record<NavTab, string> = {
   dashboard: 'Panel Principal',
@@ -192,7 +224,12 @@ function WorkspaceApp() {
   const [warrantySheetSettings, setWarrantySheetSettings] =
     useState<WarrantySheetSettings>(DEFAULT_WARRANTY_SHEET_SETTINGS);
   const [visualEditorOpen, setVisualEditorOpen] = useState(false);
-  const [dataLoading, setDataLoading] = useState(true);
+  const [dataReadyUid, setDataReadyUid] = useState<string | null>(null);
+  const userId = user?.uid;
+  const hasProfile = Boolean(profile);
+  const dataLoading = Boolean(
+    userId && (!hasProfile || dataReadyUid !== userId)
+  );
 
   // Cross-module action bridges
   const [pendingEditProduct, setPendingEditProduct] = useState<Product | null>(null);
@@ -450,50 +487,54 @@ function WorkspaceApp() {
   }, [installedApp, appAppearance.appName, appAppearance.shortName, user]);
 
   useEffect(() => {
-    if (!user || !profile) {
-      setDataLoading(false);
-      return;
-    }
+    if (!userId || !hasProfile) return;
 
-    setDataLoading(true);
-    let settledCount = 0;
-    const markSettled = () => {
-      settledCount += 1;
-      if (settledCount >= 5) setDataLoading(false);
+    let active = true;
+    const settledStores = new Set<string>();
+    const markSettled = (storeName: string) => {
+      if (!active) return;
+      settledStores.add(storeName);
+      if (settledStores.size === 5) setDataReadyUid(userId);
     };
 
     const unsubProducts = subscribeLocalStore<Product>('products', (list) => {
+      if (!active) return;
       setProducts(list);
-      markSettled();
+      markSettled('products');
     });
 
     const unsubSales = subscribeLocalStore<Sale>('sales', (list) => {
+      if (!active) return;
       setSales(list);
-      markSettled();
+      markSettled('sales');
     });
 
     const unsubWarranties = subscribeLocalStore<Warranty>(
       'warranties',
       (list) => {
+        if (!active) return;
         setWarranties(list);
-        markSettled();
+        markSettled('warranties');
       }
     );
 
     const unsubRepairs = subscribeLocalStore<RepairTicket>('repairs', (list) => {
+      if (!active) return;
       setRepairs(list);
-      markSettled();
+      markSettled('repairs');
     });
 
     const unsubReports = subscribeLocalStore<DailyReport>(
       'dailyReports',
       (list) => {
+        if (!active) return;
         setReports(list);
-        markSettled();
+        markSettled('dailyReports');
       }
     );
 
     const unsubUsers = subscribeLocalStore<TeamMember>('accounts', (list) => {
+      if (!active) return;
       const sorted = [...list].sort((a, b) =>
         a.displayName.localeCompare(b.displayName)
       );
@@ -501,10 +542,12 @@ function WorkspaceApp() {
     });
 
     const unsubReceipt = subscribeReceiptSettings((settings) => {
+      if (!active) return;
       setReceiptSettings(settings);
     });
 
     return () => {
+      active = false;
       unsubProducts();
       unsubSales();
       unsubWarranties();
@@ -513,7 +556,7 @@ function WorkspaceApp() {
       unsubUsers();
       unsubReceipt();
     };
-  }, [user, profile]);
+  }, [userId, hasProfile]);
 
   const allowedTabs: NavTab[] =
     (actualRole === 'admin' || actualRole === 'developer') &&
@@ -684,7 +727,7 @@ function WorkspaceApp() {
     return () => clearTimeout(t);
   }, [phoneScanBanner]);
 
-  if (loading) {
+  if (loading || (user && dataLoading)) {
     return (
       <div className="min-h-screen relative flex items-center justify-center p-6">
         <div
@@ -692,9 +735,9 @@ function WorkspaceApp() {
           className="fixed inset-0 z-0 pointer-events-none glass-atmosphere-orbs"
         />
         <div className="relative z-10 bg-white border border-white/70 rounded-2xl p-8 max-w-sm w-full space-y-4">
-          <div className="h-5 w-32 bg-slate-200 rounded animate-pulse" />
-          <div className="h-4 w-full bg-slate-100 rounded animate-pulse" />
-          <div className="h-4 w-2/3 bg-slate-100 rounded animate-pulse" />
+          <div className="h-5 w-32 bg-slate-200 rounded" />
+          <div className="h-4 w-full bg-slate-100 rounded" />
+          <div className="h-4 w-2/3 bg-slate-100 rounded" />
         </div>
       </div>
     );
@@ -1194,19 +1237,14 @@ function WorkspaceApp() {
 
         {/* Viewport Container */}
         <main className="flex-1 p-4 sm:p-8 w-full mx-auto max-w-[1600px]">
-          {dataLoading ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {[1, 2, 3, 4].map((n) => (
-                <div
-                  key={n}
-                  className="h-28 bg-white border border-slate-200 rounded-xl p-5 space-y-3"
-                >
-                  <div className="h-3 w-24 bg-slate-200 rounded animate-pulse" />
-                  <div className="h-7 w-32 bg-slate-100 rounded animate-pulse" />
-                </div>
-              ))}
-            </div>
-          ) : (
+          <React.Suspense
+            fallback={
+              <div
+                className="min-h-[40vh] rounded-xl bg-white/40"
+                aria-busy="true"
+              />
+            }
+          >
             <div key={activeTab} data-visual-scope={activeTab}>
               {activeTab === 'dashboard' &&
                 allowedTabs.includes('dashboard') &&
@@ -1438,47 +1476,49 @@ function WorkspaceApp() {
                 />
               )}
             </div>
-          )}
+          </React.Suspense>
         </main>
       </div>
 
       {/* Global Real-time Barcode & QR Scanner Modal */}
-      <ScannerModal
-        isOpen={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        initialContext={scannerContext}
-        initialScanMode={scannerStartMode}
-        products={products}
-        warranties={warranties}
-        repairs={repairs}
-        onAdjustStock={handleAdjustStock}
-        onOpenEditProduct={(product) => {
-          if (!allowedTabs.includes('inventory')) return;
-          setPendingEditProduct(product);
-          setActiveTab('inventory');
-        }}
-        onCreateNewFromCode={(code) => {
-          if (!allowedTabs.includes('inventory')) return;
-          setPendingNewCode(code);
-          setActiveTab('inventory');
-        }}
-        onAddToPos={(product) => {
-          if (!allowedTabs.includes('pos')) return;
-          scanSeqRef.current += 1;
-          setQueuedPosProduct({ product, seq: scanSeqRef.current });
-          setActiveTab('pos');
-        }}
-        onLocateWarranty={(w) => {
-          if (!allowedTabs.includes('warranties')) return;
-          setFocusedWarranty(w);
-          setActiveTab('warranties');
-        }}
-        onLocateRepair={(r) => {
-          if (!allowedTabs.includes('repairs')) return;
-          setFocusedRepair(r);
-          setActiveTab('repairs');
-        }}
-      />
+      <React.Suspense fallback={null}>
+        <ScannerModal
+          isOpen={scannerOpen}
+          onClose={() => setScannerOpen(false)}
+          initialContext={scannerContext}
+          initialScanMode={scannerStartMode}
+          products={products}
+          warranties={warranties}
+          repairs={repairs}
+          onAdjustStock={handleAdjustStock}
+          onOpenEditProduct={(product) => {
+            if (!allowedTabs.includes('inventory')) return;
+            setPendingEditProduct(product);
+            setActiveTab('inventory');
+          }}
+          onCreateNewFromCode={(code) => {
+            if (!allowedTabs.includes('inventory')) return;
+            setPendingNewCode(code);
+            setActiveTab('inventory');
+          }}
+          onAddToPos={(product) => {
+            if (!allowedTabs.includes('pos')) return;
+            scanSeqRef.current += 1;
+            setQueuedPosProduct({ product, seq: scanSeqRef.current });
+            setActiveTab('pos');
+          }}
+          onLocateWarranty={(w) => {
+            if (!allowedTabs.includes('warranties')) return;
+            setFocusedWarranty(w);
+            setActiveTab('warranties');
+          }}
+          onLocateRepair={(r) => {
+            if (!allowedTabs.includes('repairs')) return;
+            setFocusedRepair(r);
+            setActiveTab('repairs');
+          }}
+        />
+      </React.Suspense>
 
       {phoneScanBanner && (
         <div

@@ -163,7 +163,7 @@ function buildMandatoryUpdateHtml(version) {
     <div>
       <div class="badge">Actualización Obligatoria · v${safeVersion}</div>
       <h1 id="title">Descargando nueva versión de TECNOVA</h1>
-      <p class="sub" id="subtitle">El programa permanecerá bloqueado hasta completar la descarga e instalar la actualización.</p>
+      <p class="sub" id="subtitle">TECNOVA se cerrará automáticamente al completar la descarga e instalar la actualización. Ábrelo de nuevo cuando termine.</p>
 
       <div class="progress-card">
         <div class="row">
@@ -183,7 +183,7 @@ function buildMandatoryUpdateHtml(version) {
     <div class="actions" id="actions">
       <button type="button" class="btn btn-ghost" id="btnQuit" onclick="window.location.hash='quit-' + Date.now()">Salir</button>
       <button type="button" class="btn btn-primary" id="btnRetry" onclick="window.location.hash='retry-' + Date.now()">Reintentar descarga</button>
-      <button type="button" class="btn btn-primary" id="btnInstall" style="display:none" onclick="window.location.hash='install-' + Date.now()">Reiniciar e instalar</button>
+      <button type="button" class="btn btn-primary" id="btnInstall" style="display:none" onclick="window.location.hash='install-' + Date.now()">Instalar y cerrar</button>
     </div>
   </div>
 <script>
@@ -246,14 +246,16 @@ function destroyMandatoryUpdateWindow() {
 }
 
 function triggerQuitAndInstall() {
-  mandatoryUpdateActive = false;
+  mandatoryUpdateActive = true;
   updateDownloadStarted = false;
   destroyMandatoryUpdateWindow();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.setProgressBar(-1);
-    mainWindow.setEnabled(true);
+    mainWindow.setEnabled(false);
+    mainWindow.setSkipTaskbar(true);
+    mainWindow.hide();
   }
-  autoUpdater.quitAndInstall(false, true);
+  autoUpdater.quitAndInstall(true, false);
 }
 
 function openMandatoryUpdateWindow(version) {
@@ -262,6 +264,8 @@ function openMandatoryUpdateWindow(version) {
   mandatoryUpdateActive = true;
 
   try {
+    mainWindow.setEnabled(false);
+    mainWindow.setSkipTaskbar(true);
     mainWindow.hide();
   } catch (error) {
     console.error('No se pudo ocultar la ventana principal al actualizar:', error);
@@ -276,6 +280,7 @@ function openMandatoryUpdateWindow(version) {
   updateWindow = new BrowserWindow({
     width: 480,
     height: 310,
+    show: false,
     closable: false,
     minimizable: false,
     maximizable: false,
@@ -296,6 +301,10 @@ function openMandatoryUpdateWindow(version) {
   updateWindow.webContents.on('did-finish-load', () => {
     if (lastUpdateUiPayload) {
       pushUpdateWindowState(lastUpdateUiPayload);
+    }
+    if (updateWindow && !updateWindow.isDestroyed()) {
+      updateWindow.show();
+      updateWindow.focus();
     }
   });
 
@@ -413,7 +422,7 @@ autoUpdater.on('update-downloaded', (info) => {
   pushUpdateWindowState({
     state: 'ready',
     percent: 100,
-    status: `v${updateTargetVersion} lista · Instalando y reiniciando...`,
+    status: `v${updateTargetVersion} lista · Cerrando TECNOVA e instalando...`,
     bytesText: 'Descarga completada al 100%',
     speedText: '',
   });
@@ -1833,6 +1842,7 @@ function createMainWindow(port, lanPort, importMigration = false) {
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
     backgroundColor: '#f8fafc',
+    show: false,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -1869,6 +1879,38 @@ function createMainWindow(port, lanPort, importMigration = false) {
   const targetUrl = queryString
     ? `http://localhost:${port}/?${queryString}`
     : `http://localhost:${port}/`;
+
+  let readyToShow = false;
+  let shown = false;
+  const showMainWindowWhenReady = () => {
+    if (
+      !readyToShow ||
+      shown ||
+      mandatoryUpdateActive ||
+      !mainWindow ||
+      mainWindow.isDestroyed()
+    ) {
+      return;
+    }
+
+    try {
+      if (new URL(mainWindow.webContents.getURL()).searchParams.has('import-migration')) {
+        return;
+      }
+    } catch (error) {
+      console.error('No se pudo verificar el estado de carga de TECNOVA:', error);
+      return;
+    }
+
+    shown = true;
+    mainWindow.show();
+  };
+
+  mainWindow.once('ready-to-show', () => {
+    readyToShow = true;
+    showMainWindowWhenReady();
+  });
+  mainWindow.webContents.on('did-finish-load', showMainWindowWhenReady);
   void mainWindow.loadURL(targetUrl);
 
   mainWindow.on('closed', () => {
@@ -1882,6 +1924,13 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
+    if (mandatoryUpdateActive || updateReadyToInstall) {
+      if (updateWindow && !updateWindow.isDestroyed()) {
+        updateWindow.show();
+        updateWindow.focus();
+      }
+      return;
+    }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();

@@ -13,10 +13,12 @@ import {
 } from 'lucide-react';
 import { formatCurrency, type Product } from '../types/store';
 import {
-  extractCodeToken,
   getLanBridgeBaseUrl,
   playScannerBeep,
-} from './BarcodeQrToolkit';
+} from './scannerUtils';
+import { extractImeiToken, isValidImei15 } from './imeiUtils';
+
+export { extractImeiToken, isValidImei15 } from './imeiUtils';
 
 export interface UsbDetectedPhone {
   id: string;
@@ -48,30 +50,6 @@ export interface UsbPhoneScanReport {
   };
   devices: UsbDetectedPhone[];
   scannedAt?: number;
-}
-
-export function isValidImei15(value: string): boolean {
-  if (!/^\d{15}$/.test(value) || /^0{15}$/.test(value)) return false;
-  let sum = 0;
-  for (let i = 0; i < 14; i += 1) {
-    let digit = Number(value[i]);
-    if (i % 2 === 1) {
-      digit *= 2;
-      if (digit > 9) digit -= 9;
-    }
-    sum += digit;
-  }
-  const check = (10 - (sum % 10)) % 10;
-  return check === Number(value[14]);
-}
-
-export function extractImeiToken(raw: string): string {
-  const cleaned = extractCodeToken(raw);
-  const matches = cleaned.match(/\d{15}/g) || [];
-  const valid = matches.find((m) => isValidImei15(m));
-  if (valid) return valid;
-  if (matches[0]) return matches[0];
-  return cleaned;
 }
 
 export async function detectUsbPhonesFromBridge(

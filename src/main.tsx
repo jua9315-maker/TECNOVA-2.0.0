@@ -1,8 +1,14 @@
+import { lazy, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
-import { MobileCompanionScanner } from './components/MobileCompanionScanner';
 import './index.css';
+
+const MobileCompanionScanner = lazy(() =>
+  import('./components/MobileCompanionScanner').then((module) => ({
+    default: module.MobileCompanionScanner,
+  }))
+);
 
 const isElectronRuntime =
   typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
@@ -48,7 +54,9 @@ if (!isElectronRuntime && !isMobilePreview) {
 
 createRoot(document.getElementById('root')!).render(
   isMobileCompanionMode ? (
-    <MobileCompanionScanner preview={isMobilePreview} />
+    <Suspense fallback={<div className="min-h-screen bg-slate-950" />}>
+      <MobileCompanionScanner preview={isMobilePreview} />
+    </Suspense>
   ) : (
     <App />
   )
