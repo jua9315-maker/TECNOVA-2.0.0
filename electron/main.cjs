@@ -1873,6 +1873,7 @@ function createMainWindow(port, lanPort, importMigration = false) {
   });
 
   const targetParams = new URLSearchParams();
+  targetParams.set('fresh-login', '1');
   if (lanPort) targetParams.set('lanBridgePort', String(lanPort));
   if (importMigration) targetParams.set('import-migration', '1');
   const queryString = targetParams.toString();

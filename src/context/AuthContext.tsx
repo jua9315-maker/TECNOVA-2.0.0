@@ -1,9 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
-  deriveUsernameFromEmail,
   isValidUsername,
   normalizeUsername,
-  STORE_ID,
   type TeamMember,
   type UserProfile,
   type UserRole,
@@ -32,7 +30,6 @@ export interface LocalAuthUser {
   uid: string;
   username: string;
   displayName: string;
-  authMode?: 'local' | 'google';
 }
 
 interface AuthContextValue {
@@ -55,23 +52,6 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function buildGoogleProfile(cloud: CloudSyncState): UserProfile {
-  const email = cloud.email || '';
-  const username = deriveUsernameFromEmail(email);
-  const role: UserRole = cloud.role === 'admin' ? 'admin' : 'staff';
-  return {
-    id: cloud.uid || 'google_user',
-    uid: cloud.uid || 'google_user',
-    username,
-    email,
-    displayName: cloud.displayName || username,
-    role,
-    allowedTabs: cloud.allowedTabs,
-    active: cloud.authorized,
-    storeId: STORE_ID,
-  };
-}
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<LocalAuthUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -86,11 +66,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const freshLoginRequired =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('fresh-login') === '1';
     ensureCloudSyncInitialized();
 
     async function bootstrapSession() {
       try {
         await ensureLocalDbReady();
+        if (freshLoginRequired) {
+          await setSessionUid(null);
+        }
         const untouched = await isDefaultAdminPasswordUntouched();
         if (active) setIsDefaultAdminPasswordActive(untouched);
 
@@ -102,7 +88,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               uid: account.uid,
               username: account.username,
               displayName: account.displayName,
-              authMode: 'local',
             });
             setProfile(toUserProfile(account));
             setActiveViewRole(account.role);
@@ -128,34 +113,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubCloud = subscribeCloudSyncState((nextCloud) => {
       if (!active) return;
       setCloudState(nextCloud);
-
-      setUser((currentUser) => {
-        if (currentUser && currentUser.authMode !== 'google') {
-          return currentUser;
-        }
-        if (nextCloud.authorized && nextCloud.uid) {
-          const googleProfile = buildGoogleProfile(nextCloud);
-          setProfile(googleProfile);
-          setActiveViewRole((prev) =>
-            currentUser?.authMode === 'google'
-              ? prev === 'staff' && googleProfile.role === 'admin'
-                ? 'staff'
-                : googleProfile.role
-              : googleProfile.role
-          );
-          return {
-            uid: nextCloud.uid,
-            username: googleProfile.username,
-            displayName: googleProfile.displayName,
-            authMode: 'google',
-          };
-        }
-        if (currentUser?.authMode === 'google' && !nextCloud.firebaseUser) {
-          setProfile(null);
-          return null;
-        }
-        return currentUser;
-      });
     });
 
     const unsubAccounts = subscribeLocalStore<TeamMember>(
@@ -165,7 +122,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (active) setIsDefaultAdminPasswordActive(untouched);
 
         setUser((currentUser) => {
-          if (!currentUser || currentUser.authMode === 'google') return currentUser;
+          if (!currentUser) return currentUser;
           const matched = members.find((m) => m.uid === currentUser.uid);
           if (matched) {
             setProfile((prev) =>
@@ -189,8 +146,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
+    const clearSessionOnUnload = () => {
+      void setSessionUid(null);
+      void signOutGoogleCloud();
+    };
+    window.addEventListener('beforeunload', clearSessionOnUnload);
+
     return () => {
       active = false;
+      window.removeEventListener('beforeunload', clearSessionOnUnload);
       unsubCloud();
       unsubAccounts();
     };
@@ -216,7 +180,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         uid: account.uid,
         username: account.username,
         displayName: account.displayName,
-        authMode: 'local',
       });
       setProfile(toUserProfile(account));
       setActiveViewRole(account.role);
@@ -259,14 +222,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async () => {
-    const wasGoogleSession = user?.authMode === 'google';
-    await setSessionUid(null);
     setUser(null);
     setProfile(null);
     setActiveViewRole('staff');
-    if (wasGoogleSession) {
-      await signOutGoogleCloud();
-    }
+    await setSessionUid(null);
+    await signOutGoogleCloud();
   };
 
   const actualRole: UserRole =

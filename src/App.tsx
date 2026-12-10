@@ -1660,24 +1660,22 @@ function WorkspaceApp() {
                     </button>
                   )}
 
-                  {user.authMode !== 'google' && (
-                    <button
-                      type="button"
-                      disabled={cloudBusy}
-                      onClick={async () => {
-                        if (!isFullDeveloper) return;
-                        setCloudBusy(true);
-                        try {
-                          await disconnectGoogleCloud();
-                        } finally {
-                          setCloudBusy(false);
-                        }
-                      }}
-                      className="inline-flex items-center justify-center px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl cursor-pointer"
-                    >
-                      Desconectar
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={async () => {
+                      if (!isFullDeveloper) return;
+                      setCloudBusy(true);
+                      try {
+                        await disconnectGoogleCloud();
+                      } finally {
+                        setCloudBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center justify-center px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl cursor-pointer"
+                  >
+                    Desconectar
+                  </button>
                 </div>
               </div>
             ) : (
