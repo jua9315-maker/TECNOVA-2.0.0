@@ -2323,16 +2323,20 @@ export async function restoreSettingsFromParsedBackup(
   await ensureLocalDbReady();
   const appliedKeys: SettingsBundleKey[] = [];
   const wants = new Set<SettingsBundleKey>(selectedKeys);
+  const restoredThemeMode =
+    parsed.themeMode === 'dark' || parsed.themeMode === 'light'
+      ? parsed.themeMode
+      : parsed.appAppearanceSettings?.themeMode;
 
   if (wants.has('appAppearance') && parsed.appAppearanceSettings) {
-    if (parsed.themeMode === 'dark' || parsed.themeMode === 'light') {
-      applyThemeModeChange(parsed.themeMode);
+    if (restoredThemeMode === 'dark' || restoredThemeMode === 'light') {
+      applyThemeModeChange(restoredThemeMode);
     }
     await saveAppAppearanceSettings({
       ...parsed.appAppearanceSettings,
       themeMode:
-        parsed.themeMode === 'dark' || parsed.themeMode === 'light'
-          ? parsed.themeMode
+        restoredThemeMode === 'dark' || restoredThemeMode === 'light'
+          ? restoredThemeMode
           : readStoredThemeMode(),
     });
     appliedKeys.push('appAppearance');
@@ -2408,8 +2412,8 @@ export async function restoreSettingsFromParsedBackup(
     appliedKeys,
     themeMode:
       wants.has('appAppearance') &&
-      (parsed.themeMode === 'dark' || parsed.themeMode === 'light')
-        ? parsed.themeMode
+      (restoredThemeMode === 'dark' || restoredThemeMode === 'light')
+        ? restoredThemeMode
         : undefined,
   };
 }

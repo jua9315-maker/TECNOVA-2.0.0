@@ -80,6 +80,19 @@ function resolveEditableTarget(rawTarget: EventTarget | null): HTMLElement | nul
   return htmlEl.closest('[data-visual-scope]') ? htmlEl : null;
 }
 
+function isInteractiveTarget(rawTarget: EventTarget | null): boolean {
+  if (!(rawTarget instanceof Element)) return false;
+  if (
+    rawTarget.closest(
+      'input, textarea, select, button, a, [role="button"], [contenteditable="true"]'
+    )
+  ) {
+    return true;
+  }
+  const label = rawTarget.closest('label');
+  return Boolean(label?.querySelector('input, textarea, select'));
+}
+
 function computeScopeSelector(
   target: HTMLElement,
   scopeRoot: HTMLElement
@@ -491,6 +504,7 @@ export function VisualStudioEditor({
       if (e.button !== 0) return;
       const raw = e.target as HTMLElement | null;
       if (raw?.closest('[data-visual-editor-ui="true"]')) return;
+      if (!e.altKey && isInteractiveTarget(e.target)) return;
 
       const candidate = resolveEditableTarget(e.target);
       if (!candidate) return;
@@ -561,6 +575,7 @@ export function VisualStudioEditor({
     const handleClickCapture = (e: MouseEvent) => {
       const raw = e.target as HTMLElement | null;
       if (raw?.closest('[data-visual-editor-ui="true"]')) return;
+      if (!e.altKey && isInteractiveTarget(e.target)) return;
       if (raw?.closest('[data-visual-scope]')) {
         e.preventDefault();
         e.stopPropagation();
@@ -825,7 +840,7 @@ export function VisualStudioEditor({
                 : statusMsg ||
                   (selected
                     ? `${selected.kindLabel} seleccionado`
-                    : 'Haz clic en un texto, botón o tarjeta para mostrar sus opciones')}
+                    : 'Clic normal para usar controles; Alt+clic para seleccionarlos y personalizarlos')}
             </p>
           </div>
         </div>
