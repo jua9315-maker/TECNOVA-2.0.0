@@ -226,6 +226,10 @@ export function TeamManagementView({
     disconnectGoogleCloud,
     syncCloudNow,
   } = useAuth();
+  const canManageCloudAccess =
+    cloudState.authorized &&
+    cloudState.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const canShowCloudPanel = isDeveloper || canManageCloudAccess;
 
   // Multi-PC Cloud Access modal state
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
@@ -427,7 +431,7 @@ export function TeamManagementView({
 
   const handleSaveCloudGrant = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isDeveloper) return;
+    if (!canManageCloudAccess) return;
     setCloudFormError(null);
     setCloudSaving(true);
     try {
@@ -455,7 +459,7 @@ export function TeamManagementView({
   };
 
   const handleToggleGrantActive = async (grant: StoreAccessGrant) => {
-    if (!isDeveloper) return;
+    if (!canManageCloudAccess) return;
     setBusyUid(grant.id);
     try {
       await updateGoogleStoreAccess(grant.id, { active: !grant.active });
@@ -472,7 +476,7 @@ export function TeamManagementView({
     grant: StoreAccessGrant,
     nextRole: 'admin' | 'staff'
   ) => {
-    if (!isDeveloper) return;
+    if (!canManageCloudAccess) return;
     setBusyUid(grant.id);
     try {
       await updateGoogleStoreAccess(grant.id, { role: nextRole });
@@ -486,7 +490,7 @@ export function TeamManagementView({
   };
 
   const handleRevokeGrant = async (grant: StoreAccessGrant) => {
-    if (!isDeveloper) return;
+    if (!canManageCloudAccess) return;
     setBusyUid(grant.id);
     try {
       await revokeGoogleStoreAccess(grant.id);
@@ -547,7 +551,7 @@ export function TeamManagementView({
       )}
 
       {/* Automatic Multi-PC Cloud Synchronization (Developer Only) */}
-      {isDeveloper && (
+      {canShowCloudPanel && (
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1">
@@ -584,16 +588,18 @@ export function TeamManagementView({
               </button>
             ) : (
               <>
-                <button
-                  type="button"
-                  disabled={cloudSyncingNow}
-                  onClick={() => void handleSyncCloudNow()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncingNow ? 'animate-spin' : ''}`} />
-                  {cloudSyncingNow ? 'Sincronizando...' : 'Sincronizar Ahora'}
-                </button>
-                {cloudState.role === 'admin' && (
+                {isDeveloper && (
+                  <button
+                    type="button"
+                    disabled={cloudSyncingNow}
+                    onClick={() => void handleSyncCloudNow()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncingNow ? 'animate-spin' : ''}`} />
+                    {cloudSyncingNow ? 'Sincronizando...' : 'Sincronizar Ahora'}
+                  </button>
+                )}
+                {canManageCloudAccess && (
                   <button
                     type="button"
                     onClick={() => {
@@ -610,19 +616,21 @@ export function TeamManagementView({
                     Autorizar otra PC / Correo
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => void disconnectGoogleCloud()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg transition-colors cursor-pointer"
-                >
-                  Desconectar
-                </button>
+                {isDeveloper && (
+                  <button
+                    type="button"
+                    onClick={() => void disconnectGoogleCloud()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Desconectar
+                  </button>
+                )}
               </>
             )}
           </div>
         </div>
 
-        {cloudState.authorized && cloudState.role === 'admin' && (
+        {canManageCloudAccess && (
           <div className="border-t border-slate-100 pt-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-semibold text-slate-800">
@@ -1197,7 +1205,7 @@ export function TeamManagementView({
       )}
 
       {/* Authorize Google Email for Multi-PC Sync Modal */}
-      {isDeveloper && cloudModalOpen && (
+      {canManageCloudAccess && cloudModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-lg">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">

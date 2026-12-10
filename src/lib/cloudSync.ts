@@ -170,6 +170,14 @@ function emitState(patch: Partial<CloudSyncState>) {
   }
 }
 
+function isBootstrapCloudAdmin(): boolean {
+  return Boolean(
+    state.uid &&
+      state.authorized &&
+      state.email === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+  );
+}
+
 export function getCloudSyncState(): CloudSyncState {
   return state;
 }
@@ -1068,7 +1076,7 @@ function attachRealtimeListeners(role: 'admin' | 'staff', sessionVersion: number
   );
   activeUnsubs.push(unsubSettings);
 
-  if (role === 'admin') {
+  if (isBootstrapCloudAdmin()) {
     const accessQuery = query(
       collection(db, 'storeAccess'),
       where('storeId', '==', STORE_ID),
@@ -1203,8 +1211,9 @@ async function handleVerifiedFirebaseUser(fbUser: User | null): Promise<void> {
         ? 'admin'
         : 'staff';
 
-    const rawTabs =
-      grantValid && Array.isArray(grantData?.allowedTabs)
+    const rawTabs = isRootOwner
+      ? [...DEFAULT_ADMIN_MENU_TABS]
+      : grantValid && Array.isArray(grantData?.allowedTabs)
         ? (grantData.allowedTabs as NavTab[])
         : Array.isArray(existingUserData?.allowedTabs)
           ? (existingUserData.allowedTabs as NavTab[])
@@ -1416,8 +1425,8 @@ export async function grantGoogleStoreAccess(input: {
   role: 'admin' | 'staff';
   allowedTabs: NavTab[];
 }): Promise<void> {
-  if (!state.uid || state.role !== 'admin') {
-    throw new Error('Solo un administrador conectado con Google puede autorizar nuevas computadoras o correos.');
+  if (!isBootstrapCloudAdmin()) {
+    throw new Error(`Solo ${BOOTSTRAP_ADMIN_EMAIL} puede autorizar nuevas computadoras o correos.`);
   }
   const cleanEmail = input.email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanEmail.length > 160) {
@@ -1469,8 +1478,8 @@ export async function updateGoogleStoreAccess(
     active?: boolean;
   }
 ): Promise<void> {
-  if (!state.uid || state.role !== 'admin') {
-    throw new Error('Solo un administrador conectado con Google puede modificar permisos en la nube.');
+  if (!isBootstrapCloudAdmin()) {
+    throw new Error(`Solo ${BOOTSTRAP_ADMIN_EMAIL} puede modificar permisos en la nube.`);
   }
   const existing = state.accessGrants.find((g) => g.id === accessId);
   if (!existing) {
@@ -1495,8 +1504,8 @@ export async function updateGoogleStoreAccess(
 }
 
 export async function revokeGoogleStoreAccess(accessId: string): Promise<void> {
-  if (!state.uid || state.role !== 'admin') {
-    throw new Error('Solo un administrador conectado con Google puede revocar accesos.');
+  if (!isBootstrapCloudAdmin()) {
+    throw new Error(`Solo ${BOOTSTRAP_ADMIN_EMAIL} puede revocar accesos.`);
   }
   try {
     await deleteDoc(doc(db, 'storeAccess', accessId));

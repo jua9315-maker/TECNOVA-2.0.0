@@ -7,6 +7,7 @@
 4. **Tiered Role Updates**: Active store members (verified Google accounts authorized via `/storeAccess` or admin bootstrap) can adjust inventory stock/catalog details, create sales, register warranties, advance active repair tickets, and update open daily reports, but cannot alter `costPrice`, `active` archival status, void/delete sales (`status: 'Anulada'`), change core store settings, or modify closed daily reports (`status: 'Cerrado'`).
 5. **Terminal State Locking**: Sales marked `'Anulada'`, warranties marked `'Vencida'` or `'Anulada'`, repairs marked `'Entregado'` or `'Cancelado'`, and daily reports marked `'Cerrado'` cannot be modified by non-admin staff.
 6. **PII Isolation**: User records and email access grants containing emails are readable only by the email/profile owner or an administrator, never via blanket `isSignedIn()` list queries.
+7. **Bootstrap-Owned Cloud Access**: Only the verified bootstrap administrator (`jua9315@gmail.com`) can list, create, update, or delete Google email access grants. Other administrators may use their granted store role but cannot authorize accounts.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Role Self-Elevation**: Unprivileged user attempts `POST /users/{uid}` with `{ role: "admin" }`. -> **MUST DENY**.

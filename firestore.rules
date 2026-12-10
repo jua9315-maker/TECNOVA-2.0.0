@@ -418,16 +418,16 @@ service cloud.firestore {
       allow get: if isValidId(accessId) &&
         isVerifiedUser() &&
         (isAdmin() || accessId == myAccessId());
-      allow list: if isAdmin() && resource.data.storeId == 'nexocell-main';
+      allow list: if isBootstrappedAdmin() && resource.data.storeId == 'nexocell-main';
       allow create: if isValidId(accessId) &&
-        isAdmin() &&
+        isBootstrappedAdmin() &&
         isValidStoreAccessGrant(incoming()) &&
         accessId == emailToAccessId(incoming().email) &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(accessId) &&
-        isAdmin() &&
+        isBootstrappedAdmin() &&
         isValidStoreAccessGrant(incoming()) &&
         incoming().email == existing().email &&
         incoming().storeId == existing().storeId &&
@@ -435,7 +435,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'allowedTabs', 'active', 'updatedAt']);
-      allow delete: if isValidId(accessId) && isAdmin();
+      allow delete: if isValidId(accessId) && isBootstrappedAdmin();
     }
 
     match /storeSettings/{settingKey} {
