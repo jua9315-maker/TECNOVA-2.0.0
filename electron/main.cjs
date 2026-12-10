@@ -262,10 +262,9 @@ function openMandatoryUpdateWindow(version) {
   mandatoryUpdateActive = true;
 
   try {
-    mainWindow.setEnabled(false);
-    mainWindow.setProgressBar(0.02);
-  } catch {
-    // ignore
+    mainWindow.hide();
+  } catch (error) {
+    console.error('No se pudo ocultar la ventana principal al actualizar:', error);
   }
 
   if (updateWindow && !updateWindow.isDestroyed()) {
@@ -277,8 +276,6 @@ function openMandatoryUpdateWindow(version) {
   updateWindow = new BrowserWindow({
     width: 480,
     height: 310,
-    parent: mainWindow,
-    modal: true,
     closable: false,
     minimizable: false,
     maximizable: false,
